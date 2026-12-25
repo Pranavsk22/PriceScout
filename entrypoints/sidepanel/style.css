@@ -1,0 +1,302 @@
+@import 'tailwindcss';
+@import 'leaflet/dist/leaflet.css';
+
+/*
+ * PriceScout Design System
+ * Informed by Apple Design (materials, spatial hierarchy, optical type, reduced motion)
+ * and Emil Kowalski's design engineering (custom easing, press response, GPU transitions,
+ * interruptible @starting-style, touch-safe hover).
+ */
+:root {
+  --ps-canvas: #f5f5f7;
+  --ps-surface: #ffffff;
+  --ps-surface-subtle: #f8f9fb;
+  --ps-glass: rgba(255, 255, 255, 0.78);
+  --ps-glass-track: rgba(15, 23, 42, 0.055);
+  --ps-ink: #0f172a;
+  --ps-ink-secondary: #475569;
+  --ps-ink-muted: #64748b;
+  --ps-border: rgba(15, 23, 42, 0.08);
+  --ps-border-strong: rgba(15, 23, 42, 0.15);
+  --ps-accent: #047857;
+  --ps-accent-hover: #065f46;
+  --ps-accent-soft: rgba(4, 120, 87, 0.09);
+  --ps-shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04), 0 6px 20px -6px rgba(15, 23, 42, 0.06);
+  --ps-shadow-card-hover:
+    0 2px 6px rgba(15, 23, 42, 0.06), 0 12px 28px -8px rgba(15, 23, 42, 0.1);
+  --ps-shadow-float:
+    0 16px 48px -12px rgba(15, 23, 42, 0.22), 0 2px 8px rgba(15, 23, 42, 0.06);
+  --ps-shadow-pill: 0 1px 2px rgba(15, 23, 42, 0.08), 0 2px 6px rgba(15, 23, 42, 0.05);
+
+  /* Custom easing curves (never built-in ease-in) */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+@layer base {
+  html {
+    font-size: 16px;
+    background-color: var(--ps-canvas);
+    color: var(--ps-ink);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  html,
+  body,
+  #root {
+    min-height: 100%;
+    font-family:
+      -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Segoe UI', system-ui,
+      sans-serif;
+  }
+
+  button:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible,
+  a:focus-visible {
+    outline: 2px solid var(--ps-accent);
+    outline-offset: 2px;
+  }
+}
+
+/* Optical typography utilities */
+.ps-display-price {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.03em;
+  line-height: 1.05;
+  font-optical-sizing: auto;
+}
+
+.ps-heading {
+  letter-spacing: -0.018em;
+  line-height: 1.2;
+}
+
+.ps-micro-label {
+  letter-spacing: 0.045em;
+  line-height: 1.2;
+}
+
+.ps-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.ps-wrap-anywhere {
+  overflow-wrap: anywhere;
+}
+
+/* Translucent floating chrome (Apple materials) */
+.ps-glass-header {
+  background-color: var(--ps-glass);
+  backdrop-filter: blur(22px) saturate(180%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  border-bottom: 1px solid var(--ps-border);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.65) inset;
+}
+
+/* Elevated content surfaces */
+.ps-surface {
+  background-color: var(--ps-surface);
+  border: 1px solid var(--ps-border);
+  box-shadow: var(--ps-shadow-card);
+}
+
+.ps-surface-featured {
+  background:
+    radial-gradient(
+      120% 100% at 100% 0%,
+      rgba(16, 185, 129, 0.09) 0%,
+      rgba(255, 255, 255, 0) 56%
+    ),
+    var(--ps-surface);
+  border: 1px solid rgba(4, 120, 87, 0.22);
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.9) inset,
+    0 8px 28px -10px rgba(4, 120, 87, 0.16),
+    0 2px 6px rgba(15, 23, 42, 0.04);
+}
+
+/* Tactile press feedback on pointer-down (never transition: all) */
+.ps-press {
+  transition:
+    transform 140ms var(--ease-out),
+    background-color 160ms ease,
+    border-color 160ms ease,
+    color 160ms ease,
+    box-shadow 180ms var(--ease-out);
+}
+
+.ps-press:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+/* Hover lift gated strictly to fine-pointer devices */
+@media (hover: hover) and (pointer: fine) {
+  .ps-hover-card:hover:not(:disabled) {
+    border-color: var(--ps-border-strong);
+    box-shadow: var(--ps-shadow-card-hover);
+  }
+}
+
+/* Animated segmented control track + compositor-only sliding pill */
+.ps-segmented {
+  position: relative;
+  display: grid;
+  padding: 3px;
+  border-radius: 12px;
+  background-color: var(--ps-glass-track);
+  border: 1px solid rgba(15, 23, 42, 0.04);
+}
+
+.ps-segmented-pill {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 3px;
+  border-radius: 9px;
+  background-color: #ffffff;
+  box-shadow: var(--ps-shadow-pill);
+  transition: transform 240ms var(--ease-in-out);
+  pointer-events: none;
+}
+
+/* Interruptible modal entrance via @starting-style (never scale(0)) */
+.ps-modal-backdrop {
+  background-color: rgba(15, 23, 42, 0.36);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  opacity: 1;
+  transition: opacity 200ms var(--ease-out);
+}
+
+@starting-style {
+  .ps-modal-backdrop {
+    opacity: 0;
+  }
+}
+
+.ps-modal-panel {
+  transform: scale(1) translateY(0);
+  opacity: 1;
+  box-shadow: var(--ps-shadow-float);
+  border: 1px solid rgba(255, 255, 255, 0.7);
+  transition:
+    transform 240ms var(--ease-drawer),
+    opacity 180ms var(--ease-out);
+}
+
+@starting-style {
+  .ps-modal-panel {
+    transform: scale(0.96) translateY(8px);
+    opacity: 0;
+  }
+}
+
+/* View transition cross-fade (gentle, non-blocking) */
+.ps-view-enter {
+  opacity: 1;
+  transform: translateY(0);
+  transition:
+    opacity 190ms var(--ease-out),
+    transform 210ms var(--ease-out);
+}
+
+@starting-style {
+  .ps-view-enter {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+/* Subtle non-uniform stagger for result cards */
+@keyframes ps-card-rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.ps-stagger-item {
+  animation: ps-card-rise 260ms var(--ease-out) both;
+}
+
+.ps-stagger-item:nth-child(1) {
+  animation-delay: 0ms;
+}
+.ps-stagger-item:nth-child(2) {
+  animation-delay: 40ms;
+}
+.ps-stagger-item:nth-child(3) {
+  animation-delay: 75ms;
+}
+.ps-stagger-item:nth-child(4) {
+  animation-delay: 105ms;
+}
+
+/* Smooth progress bar */
+.ps-progress-fill {
+  transition: transform 280ms var(--ease-out);
+  transform-origin: left center;
+}
+
+/* Leaflet map layering */
+.leaflet-container {
+  font-family: inherit;
+  z-index: 1;
+}
+
+/* Reduced motion, transparency, and contrast signals (Apple Design §14) */
+@media (prefers-reduced-motion: reduce) {
+  .ps-press,
+  .ps-segmented-pill,
+  .ps-modal-backdrop,
+  .ps-modal-panel,
+  .ps-view-enter,
+  .ps-progress-fill {
+    transition-property: opacity, color, background-color, border-color;
+    transition-duration: 160ms;
+    transform: none !important;
+  }
+
+  .ps-press:active:not(:disabled) {
+    transform: none !important;
+  }
+
+  .ps-stagger-item {
+    animation: none;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .ps-glass-header {
+    background-color: #ffffff;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+
+  .ps-modal-backdrop {
+    background-color: rgba(15, 23, 42, 0.62);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --ps-border: rgba(15, 23, 42, 0.28);
+    --ps-border-strong: rgba(15, 23, 42, 0.5);
+  }
+
+  .ps-glass-header {
+    background-color: #ffffff;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}

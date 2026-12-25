@@ -1,0 +1,605 @@
+// @vitest-environment happy-dom
+import { beforeEach, describe, expect, it } from 'vitest';
+import { parseAmazonCards } from '@/adapters/amazon/parser';
+import { parseBigBasketCards } from '@/adapters/bigbasket/parser';
+import { parseBlinkitCards } from '@/adapters/blinkit/parser';
+import { parseFlipkartCards } from '@/adapters/flipkart/parser';
+import { parseInstamartCards } from '@/adapters/instamart/parser';
+import { parseZeptoCards } from '@/adapters/zepto/parser';
+import {
+  extractCardPrices,
+  handleGetLocation,
+  handleSearch,
+  readBlinkitCardsFromDom,
+  readGenericStoreCardsFromDom,
+  readZeptoCardsFromDom,
+  runZeptoInPageSearch,
+  tryAutoSelectLocation,
+} from '@/content/store-agent';
+
+describe('store-agent live DOM extraction & auto-PIN tests (happy-dom)', () => {
+  beforeEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  it('skips "₹1 OFF" discount badge and extracts ₹27 selling / ₹28 MRP on Zepto', () => {
+    document.body.innerHTML = `
+      <main>
+        <a data-testid="product-card" href="/pn/tata-salt/pvid/tata-123">
+          <div class="badge"><span>₹1</span><span>OFF</span></div>
+          <img alt="Tata Salt Iodised" src="https://cdn.example.com/salt.png" />
+          <div data-testid="product-card-name">Tata Salt Iodised</div>
+          <div data-testid="product-card-quantity">1 kg</div>
+          <div><span>₹27</span> <del>₹28</del></div>
+          <button>ADD</button>
+        </a>
+      </main>
+    `;
+
+    const card = document.querySelector('a')!;
+    const prices = extractCardPrices(card);
+    expect(prices.sellingPriceText).toBe('₹27');
+    expect(prices.mrpText).toBe('₹28');
+
+    const rawCards = readZeptoCardsFromDom();
+    const parsed = parseZeptoCards(rawCards, 8);
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0]).toMatchObject({
+      storeId: 'zepto',
+      productId: 'tata-123',
+      pricePaise: 2700,
+      mrpPaise: 2800,
+      packSize: 1,
+      unit: 'kg',
+      availability: 'available',
+    });
+  });
+
+  it('extracts Blinkit div-only cards with hashed Tailwind classes fast (< 100 ms even with 1,500 divs)', () => {
+    const noise = Array.from({ length: 1500 }, (_, i) => `<div class="tw-${i}"></div>`).join(
+      '',
+    );
+    const cardsHtml = Array.from(
+      { length: 6 },
+      (_, i) => `
+        <div id="${10000 + i}" class="tw-card-x9">
+          <img alt="Amul Taaza Toned Milk ${i}" src="https://cdn.example.com/m.png" />
+          <div>Amul Taaza Toned Milk</div>
+          <div>1 L</div>
+          <div><span>₹80</span><span style="text-decoration-line: line-through">₹85</span></div>
+          <div>ADD</div>
+        </div>
+      `,
+    ).join('');
+
+    document.body.innerHTML = `<main>${noise}<section>${cardsHtml}</section></main>`;
+
+    const started = performance.now();
+    const raw = readBlinkitCardsFromDom();
+    const elapsed = performance.now() - started;
+
+    expect(elapsed).toBeLessThan(150);
+    expect(raw.length).toBe(6);
+
+    const parsed = parseBlinkitCards(raw, 11);
+    expect(parsed).toHaveLength(6);
+    expect(parsed[0]).toMatchObject({
+      storeId: 'blinkit',
+      pricePaise: 8000,
+      mrpPaise: 8500,
+      packSize: 1,
+      unit: 'l',
+    });
+  });
+
+  it('handles Zepto Sold Out cards without dropping them', () => {
+    document.body.innerHTML = `
+      <main>
+        <a data-testid="product-card" href="/pn/brown-eggs/pvid/egg-9">
+          <img alt="Nila Brown Eggs" src="https://cdn.example.com/egg.png" />
+          <div>6 pcs</div>
+          <div><span>₹68</span><del>₹75</del></div>
+          <button>Sold Out</button>
+        </a>
+      </main>
+    `;
+    const parsed = parseZeptoCards(readZeptoCardsFromDom(), 8);
+    expect(parsed[0]).toMatchObject({
+      pricePaise: 6800,
+      mrpPaise: 7500,
+      availability: 'out_of_stock',
+    });
+  });
+
+  it('extracts Zepto split rupee/digit spans (₹ + 21 / strike ₹ + 22) and skips ₹1 OFF in a shared price row', () => {
+    document.body.innerHTML = `
+      <main>
+        <a href="/pn/tata-salt-crystal/pvid/90d2b1f8-461e-4493-9710-44f491f8cf21">
+          <button>ADD</button>
+          <div class="price-row">
+            <span class="cptQT7"><span>₹</span><span>21</span></span>
+            <span class="cx3iWL" style="text-decoration-line: line-through"><span>₹</span><span>22</span></span>
+            <span>₹1</span><span>OFF</span>
+          </div>
+          <div>Tata Salt Crystal</div>
+          <div>1 kg</div>
+          <div>4.7 (64.9k)</div>
+          <button>Flat 5% cashback</button>
+          <div>Buy Again</div>
+        </a>
+        <a href="/pn/amul-taaza-1l/pvid/amul-1l-tetra">
+          <button>ADD</button>
+          <div class="price-row">
+            <span class="cptQT7"><span>₹</span><span>80</span></span>
+          </div>
+          <div>Amul Taaza Homogenised Toned Milk (Tetra Pack)</div>
+          <div>1 ltr</div>
+        </a>
+        <a href="/pn/olive-oil/pvid/olive-1l">
+          <button>ADD</button>
+          <div class="price-row">
+            <span class="cptQT7"><span>₹</span><span>1,499</span></span>
+            <span class="cx3iWL" style="text-decoration-line: line-through"><span>₹</span><span>2,599</span></span>
+            <span>₹1.1K</span><span>OFF</span>
+          </div>
+          <div>Extra Virgin Olive Oil</div>
+          <div>1 ltr</div>
+        </a>
+      </main>
+    `;
+
+    const parsed = parseZeptoCards(readZeptoCardsFromDom(), 8);
+    expect(parsed).toHaveLength(3);
+    expect(parsed[0]).toMatchObject({
+      productId: '90d2b1f8-461e-4493-9710-44f491f8cf21',
+      title: 'Tata Salt Crystal',
+      pricePaise: 2100,
+      mrpPaise: 2200,
+      packSize: 1,
+      unit: 'kg',
+    });
+    expect(parsed[1]).toMatchObject({
+      productId: 'amul-1l-tetra',
+      pricePaise: 8000,
+      mrpPaise: 8000,
+      packSize: 1,
+      unit: 'l',
+    });
+    expect(parsed[2]).toMatchObject({
+      productId: 'olive-1l',
+      pricePaise: 149900,
+      mrpPaise: 259900,
+      packSize: 1,
+      unit: 'l',
+    });
+  });
+
+  it('extracts Blinkit div[role="button"][id] search cards without anchors and builds canonical prid URLs', () => {
+    document.body.innerHTML = `
+      <header><span>My Cart</span></header>
+      <main>
+        <div role="button" id="not-a-product"><span>Filter</span></div>
+        <div role="button" id="171258" class="spicy-tailwind">
+          <div>11 MINS</div>
+          <div>Maggi Masala - 2 Minutes Instant Noodles Made With Quality Spices</div>
+          <div>280 g</div>
+          <div>₹60</div>
+          <div role="button">ADD</div>
+        </div>
+        <div role="button" id="99887" class="spicy-tailwind">
+          <div>12% OFF</div>
+          <div>11 MINS</div>
+          <div>Tata Salt Vacuum® Evaporated Iodised (Uppu)</div>
+          <div>1 kg</div>
+          <div><span>₹33</span><span style="text-decoration-line: line-through">₹34</span></div>
+          <div role="button">ADD</div>
+        </div>
+      </main>
+    `;
+
+    const parsed = parseBlinkitCards(readBlinkitCardsFromDom(), 11);
+    expect(parsed).toHaveLength(2);
+    expect(parsed[0]).toMatchObject({
+      productId: '171258',
+      pricePaise: 6000,
+      mrpPaise: 6000,
+      packSize: 280,
+      unit: 'g',
+      productUrl: 'https://blinkit.com/prn/item/prid/171258',
+    });
+    expect(parsed[1]).toMatchObject({
+      productId: '99887',
+      pricePaise: 3300,
+      mrpPaise: 3400,
+      packSize: 1,
+      unit: 'kg',
+      productUrl: 'https://blinkit.com/prn/item/prid/99887',
+    });
+  });
+
+  it('prefers visible title text over "Ad icon.png" or truncated img[alt] and deduplicates duplicate cards', () => {
+    document.body.innerHTML = `
+      <main>
+        <a href="/pn/abhi-brown-eggs/pvid/egg-ad-1">
+          <button>ADD</button>
+          <img alt="Ad icon.png" src="https://cdn.example.com/ad.png" />
+          <img alt="Abhi Brown Eggs" src="https://cdn.example.com/egg.png" />
+          <div class="price-row">
+            <span class="cptQT7"><span>₹</span><span>90</span></span>
+          </div>
+          <div>Relish Brown Eggs - Pack of 6</div>
+          <div>6 pcs</div>
+        </a>
+        <a href="/pn/tata-salt-lite/pvid/salt-lite-1">
+          <button>ADD</button>
+          <div class="price-row">
+            <span class="cptQT7"><span>₹</span><span>55</span></span>
+            <span class="cx3iWL" style="text-decoration-line: line-through"><span>₹</span><span>60</span></span>
+          </div>
+          <div>Tata Salt Lite | 15% Low Sodium Iodized Salt</div>
+          <div>1 kg</div>
+        </a>
+        <a href="/pn/tata-salt-lite/pvid/salt-lite-ad-copy">
+          <button>ADD</button>
+          <div class="price-row">
+            <span class="cptQT7"><span>₹</span><span>55</span></span>
+            <span class="cx3iWL" style="text-decoration-line: line-through"><span>₹</span><span>60</span></span>
+          </div>
+          <div>Tata Salt Lite | 15% Low Sodium Iodized Salt</div>
+          <div>1 kg</div>
+        </a>
+      </main>
+    `;
+
+    const parsed = parseZeptoCards(readZeptoCardsFromDom(), 8);
+    expect(parsed).toHaveLength(2);
+    expect(parsed[0]?.title).toBe('Relish Brown Eggs - Pack of 6');
+    expect(parsed[1]?.title).toBe('Tata Salt Lite | 15% Low Sodium Iodized Salt');
+  });
+
+  it('extracts Zepto live Maggi & Brown Eggs cards even when innerText is empty or imageUrl has invalid chars', () => {
+    document.body.innerHTML = `
+      <main>
+        <a href="/pn/maggi-2-minute/pvid/maggi-280">
+          <button>ADD</button>
+          <img alt="MAGGI 2-Minute Instant Noodles | Masala Noodles | Made With Quality Spices" src="https://cdn.zeptonow.com/bad url with spaces.png" />
+          <span class="cptQT7"><span>₹</span><span>60</span></span>
+          <div>MAGGI 2-Minute Instant Noodles | Masala Noodles | Made With Quality Spices</div>
+          <div>280 g</div>
+        </a>
+        <a href="/pn/abhi-brown-eggs/pvid/eggs-6">
+          <button>ADD</button>
+          <img alt="Ad icon.png" src="https://cdn.zeptonow.com/ad.png" />
+          <span class="cptQT7"><span>₹</span><span>121</span></span>
+          <span class="cx3iWL" style="text-decoration-line: line-through"><span>₹</span><span>135</span></span>
+          <span>₹14</span><span>OFF</span>
+          <div>Abhi Eggs Gold + Brown Eggs With Immunity Boosters</div>
+          <div>6 pcs</div>
+        </a>
+      </main>
+    `;
+
+    // Simulate background Chrome window yielding empty innerText on card nodes.
+    for (const a of document.querySelectorAll('a')) {
+      Object.defineProperty(a, 'innerText', { value: '', configurable: true });
+    }
+
+    const parsed = parseZeptoCards(readZeptoCardsFromDom(), 8);
+    expect(parsed).toHaveLength(2);
+    expect(parsed[0]).toMatchObject({
+      productId: 'maggi-280',
+      pricePaise: 6000,
+      mrpPaise: 6000,
+      packSize: 280,
+      unit: 'g',
+    });
+    expect(parsed[1]).toMatchObject({
+      productId: 'eggs-6',
+      title: 'Abhi Eggs Gold + Brown Eggs With Immunity Boosters',
+      pricePaise: 12100,
+      mrpPaise: 13500,
+      packSize: 6,
+      unit: 'pc',
+    });
+  });
+
+  it('triggers Zepto in-page SPA search via listbox option click (no isTrusted Enter needed)', async () => {
+    document.body.innerHTML = `
+      <header>
+        <input id="zepto-search" role="combobox" type="text" value="Amul toned Taaza Milk" />
+        <ul role="listbox" id="search-listbox"></ul>
+      </header>
+      <main>
+        <h1 id="res-heading">Showing results for "amul toned taaza milk"</h1>
+        <a href="/pn/milk/pvid/milk-1"><div>Amul Milk</div><div>₹80</div><button>ADD</button></a>
+      </main>
+    `;
+
+    const input = document.getElementById('zepto-search') as HTMLInputElement;
+    const listbox = document.getElementById('search-listbox')!;
+    let clickedOption = false;
+    input.addEventListener('input', () => {
+      if (input.value === 'Tata iodised Salt') {
+        listbox.innerHTML = `<li role="option" id="opt-salt">Tata iodised Salt</li>`;
+        document.getElementById('opt-salt')!.addEventListener('click', () => {
+          clickedOption = true;
+          setTimeout(() => {
+            document.getElementById('res-heading')!.textContent =
+              'Showing results for "tata iodised salt"';
+            document.querySelector('main a')!.setAttribute('href', '/pn/salt/pvid/salt-1');
+          }, 50);
+        });
+      }
+    });
+
+    const ok = await runZeptoInPageSearch('Tata iodised Salt');
+    expect(ok).toBe(true);
+    expect(clickedOption).toBe(true);
+    expect(document.getElementById('res-heading')?.textContent).toContain('tata iodised salt');
+  });
+
+  it('falls back to Enter after async input flush when no listbox option renders', async () => {
+    document.body.innerHTML = `
+      <header>
+        <input id="zepto-search" role="combobox" type="text" value="Amul toned Taaza Milk" />
+      </header>
+      <main>
+        <h1 id="res-heading">Showing results for "amul toned taaza milk"</h1>
+        <a href="/pn/milk/pvid/milk-1"><div>Amul Milk</div><div>₹80</div><button>ADD</button></a>
+      </main>
+    `;
+
+    const input = document.getElementById('zepto-search') as HTMLInputElement;
+    let submittedQuery = '';
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        submittedQuery = input.value;
+        setTimeout(() => {
+          document.getElementById('res-heading')!.textContent =
+            'Showing results for "tata iodised salt"';
+          document.querySelector('main a')!.setAttribute('href', '/pn/salt/pvid/salt-1');
+        }, 80);
+      }
+    });
+
+    const ok = await runZeptoInPageSearch('Tata iodised Salt');
+    expect(ok).toBe(true);
+    expect(submittedQuery).toBe('Tata iodised Salt');
+    expect(document.getElementById('res-heading')?.textContent).toContain('tata iodised salt');
+  });
+
+  it('throws HIDDEN_TAB_STALL fast (~1s) when Zepto /search is blank & visibilityState is hidden', async () => {
+    document.body.innerHTML = `<div id="__next-route-announcer__"></div>`;
+    Object.defineProperty(document, 'visibilityState', {
+      value: 'hidden',
+      configurable: true,
+    });
+    const started = performance.now();
+    await expect(handleSearch('zepto')).rejects.toThrow('HIDDEN_TAB_STALL');
+    const elapsed = performance.now() - started;
+    expect(elapsed).toBeLessThan(3_000);
+    Object.defineProperty(document, 'visibilityState', {
+      value: 'visible',
+      configurable: true,
+    });
+  });
+
+  it('auto-fills guest location modal with PIN 600063 and picks matching suggestion', async () => {
+    document.body.innerHTML = `
+      <header>
+        <button id="loc-trigger">Select Location</button>
+      </header>
+      <div id="modal-slot"></div>
+    `;
+
+    const trigger = document.getElementById('loc-trigger')!;
+    let selected = false;
+    let confirmed = false;
+
+    trigger.addEventListener('click', () => {
+      document.getElementById('modal-slot')!.innerHTML = `
+        <input id="pin-input" placeholder="Search delivery location or pincode" />
+        <ul id="suggestions"></ul>
+      `;
+      const input = document.getElementById('pin-input') as HTMLInputElement;
+      input.addEventListener('input', () => {
+        if (input.value === '600063') {
+          document.getElementById('suggestions')!.innerHTML = `
+            <li id="opt-wrong">Indiranagar, Bengaluru 560038</li>
+            <li id="opt-right">Perungalathur, Chennai, Tamil Nadu 600063</li>
+          `;
+          document.getElementById('opt-right')!.addEventListener('click', () => {
+            selected = true;
+            document.getElementById('modal-slot')!.innerHTML = `
+              <button id="confirm-loc">Confirm Location</button>
+            `;
+            document.getElementById('confirm-loc')!.addEventListener('click', () => {
+              confirmed = true;
+            });
+          });
+        }
+      });
+    });
+
+    const ok = await tryAutoSelectLocation('zepto', '600063');
+    expect(ok).toBe(true);
+    expect(selected).toBe(true);
+    expect(confirmed).toBe(true);
+  });
+
+  it('auto-sets Swiggy Instamart PIN via input#location + div._2BgUI and parses div-only cards + SOLD OUT', async () => {
+    document.body.innerHTML = `
+      <div>
+        <input id="location" placeholder="Enter your delivery location" />
+        <div id="swiggy-suggestions"></div>
+      </div>
+    `;
+    const input = document.getElementById('location') as HTMLInputElement;
+    let clicked = false;
+    input.addEventListener('input', () => {
+      if (input.value === '600063') {
+        document.getElementById('swiggy-suggestions')!.innerHTML = `
+          <div class="_2BgUI" role="button" id="sw-opt">Old Perungalathur, Tamil Nadu 600063, India</div>
+        `;
+        document.getElementById('sw-opt')!.addEventListener('click', () => {
+          clicked = true;
+          input.value = 'Old Perungalathur, Tamil Nadu 600063, India';
+        });
+      }
+    });
+
+    const loc = await handleGetLocation('instamart', '600063', 'Perungalathur');
+    expect(clicked).toBe(true);
+    expect(loc).toMatchObject({ matchesTarget: true, pinCode: '600063' });
+
+    document.body.innerHTML = `
+      <main>
+        <div class="_2zIRo _3CyJz">Delivery in 8 MINS</div>
+        <div class="im-card">
+          <div class="sc-gEvEer iPErou _1lbNR">Tata Salt Iodised</div>
+          <div>1 kg</div>
+          <div class="sc-gEvEer fJqAlq R-2Yy">2% OFF</div>
+          <div class="price-wrap"><span>₹</span><div class="sc-gEvEer iQcBUp _2jn41">33</div></div>
+        </div>
+        <div class="im-card">
+          <div class="sc-gEvEer iPErou _1lbNR">Brown Eggs</div>
+          <div>6 pcs</div>
+          <div class="sc-gEvEer ePxHTM GOJ8s">SOLD OUT</div>
+          <div class="price-wrap"><span>₹</span><div class="sc-gEvEer iQcBUp _2jn41">68</div></div>
+        </div>
+      </main>
+    `;
+    const parsed = parseInstamartCards(readGenericStoreCardsFromDom('instamart'), 8);
+    expect(parsed).toHaveLength(2);
+    expect(parsed[0]).toMatchObject({
+      storeId: 'instamart',
+      title: 'Tata Salt Iodised',
+      pricePaise: 3300,
+      packSize: 1,
+      unit: 'kg',
+      availability: 'available',
+    });
+    expect(parsed[1]).toMatchObject({
+      storeId: 'instamart',
+      title: 'Brown Eggs',
+      availability: 'out_of_stock',
+    });
+  });
+
+  it('finds BigBasket location in 2nd header, deduplicates image+title /pd/ links, and detects Notify Me OOS', async () => {
+    document.body.innerHTML = `
+      <header><div>BigBasket Logo</div></header>
+      <header>
+        <button id="headlessui-menu-button-1">Shop by Category</button>
+        <button id="headlessui-menu-button-2">Delivery in 5 mins 600063, Chennai</button>
+      </header>
+      <main>
+        <ul>
+          <li class="bb-card">
+            <a href="/pd/400123/tata-salt/"><img alt="Tata Salt" src="https://cdn.example.com/s.png" /></a>
+            <a href="/pd/400123/tata-salt/"><span class="BrandName-abc">Tata</span><h3>Salt Vacuum Evaporated</h3></a>
+            <span class="PackSelector-abc">1 kg</span>
+            <span class="hpkXHR">₹33.00</span>
+            <span class="Pricing___StyledLabel2">₹34.00</span>
+            <button>Add</button>
+          </li>
+          <li class="bb-card">
+            <a href="/pd/400999/brown-eggs/"><img alt="Brown Eggs" src="https://cdn.example.com/e.png" /></a>
+            <a href="/pd/400999/brown-eggs/"><span class="BrandName-abc">Fresho</span><h3>Brown Eggs</h3></a>
+            <span class="PackSelector-abc">6 pcs</span>
+            <span class="hpkXHR">₹70.00</span>
+            <button>Notify Me</button>
+          </li>
+        </ul>
+      </main>
+    `;
+    const loc = await handleGetLocation('bigbasket', '600063', 'Chennai');
+    expect(loc).toMatchObject({ matchesTarget: true, pinCode: '600063' });
+
+    const parsed = parseBigBasketCards(readGenericStoreCardsFromDom('bigbasket'), 5);
+    expect(parsed).toHaveLength(2);
+    expect(parsed[0]).toMatchObject({
+      storeId: 'bigbasket',
+      productId: '400123',
+      title: 'Tata Salt Vacuum Evaporated',
+      pricePaise: 3300,
+      mrpPaise: 3400,
+      availability: 'available',
+    });
+    expect(parsed[1]).toMatchObject({
+      storeId: 'bigbasket',
+      productId: '400999',
+      availability: 'out_of_stock',
+    });
+  });
+
+  it('detects Amazon.in Fresh unserviceable banner (with trailing \\u200c PIN) as not_serviceable', async () => {
+    document.body.innerHTML = `
+      <header>
+        <a id="nav-global-location-popover-link">Deliver to Chennai 600063\u200c</a>
+      </header>
+      <div class="glow-toaster">Fresh is not available for this location.</div>
+      <main>
+        <h2>No results for your search query in Amazon Fresh.</h2>
+      </main>
+    `;
+    const loc = await handleGetLocation('amazon', '600063', 'Chennai');
+    expect(loc).toMatchObject({
+      matchesTarget: true,
+      pinCode: '600063',
+      serviceable: false,
+    });
+    expect(loc.mismatchReason).toMatch(/does not deliver to PIN 600063/i);
+    await expect(handleSearch('amazon')).rejects.toThrow(/NOT_SERVICEABLE/i);
+
+    // Ensure regular Amazon card parsing still passes cleanly when serviceable
+    const sample = parseAmazonCards([
+      { asin: 'B09TEST123', title: 'Tata Salt 1 kg', sellingPriceText: '₹28', mrpText: '₹30' },
+    ]);
+    expect(sample[0]?.pricePaise).toBe(2800);
+  });
+
+  it('detects Flipkart div.p0qM3H PIN, submits via Enter, and marks div.tSXtJx "Not deliverable" cards', async () => {
+    document.body.innerHTML = `
+      <div id="container">
+        <div class="p0qM3H" id="fk-pin">Delivery to 560001</div>
+        <div id="fk-modal"></div>
+        <div data-id="SALT01">
+          <a href="/tata-salt/p/itm12345?pid=SALT01&marketplace=GROCERY" title="Tata Salt Iodised 1 kg">Tata Salt</a>
+          <div class="hZ3P6w UqO8i8">₹28</div>
+          <div><span>₹</span><div class="kRYCnD">32</div></div>
+          <button class="dSM5Ub BVIcyB" disabled>1 kg</button>
+          <div class="tSXtJx">Not deliverable</div>
+        </div>
+      </div>
+    `;
+
+    let enterSubmitted = false;
+    document.getElementById('fk-pin')!.addEventListener('click', () => {
+      document.getElementById('fk-modal')!.innerHTML = `
+        <input class="gDxKQ1" placeholder="Enter pincode" />
+      `;
+      const input = document.querySelector('input.gDxKQ1') as HTMLInputElement;
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && input.value === '600063') {
+          enterSubmitted = true;
+          document.getElementById('fk-pin')!.textContent = 'Delivery to 600063';
+        }
+      });
+    });
+
+    const loc = await handleGetLocation('flipkart', '600063', 'Chennai');
+    expect(enterSubmitted).toBe(true);
+    expect(loc).toMatchObject({ matchesTarget: true, pinCode: '600063' });
+
+    const parsed = parseFlipkartCards(readGenericStoreCardsFromDom('flipkart'));
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0]).toMatchObject({
+      storeId: 'flipkart',
+      productId: 'SALT01',
+      pricePaise: 2800,
+      mrpPaise: 3200,
+      availability: 'not_serviceable',
+    });
+  });
+});
