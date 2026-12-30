@@ -33,6 +33,8 @@ const SYNONYMS: Readonly<Record<string, string>> = {
   oranges: 'orange',
   biscuits: 'biscuit',
   noodles: 'noodle',
+  chocolates: 'chocolate',
+  rochers: 'rocher',
   iodized: 'iodised',
   sunlight: 'sunlite',
   wholewheat: 'whole wheat',
@@ -44,11 +46,16 @@ const SYNONYMS: Readonly<Record<string, string>> = {
   litre: 'l',
   liter: 'l',
   pcs: 'pc',
+  piece: 'pc',
+  pieces: 'pc',
 };
 
 const STOP_WORDS = new Set([
   'fresh',
   'pack',
+  'packs',
+  'pkt',
+  'pkts',
   'of',
   'the',
   'and',
@@ -57,6 +64,24 @@ const STOP_WORDS = new Set([
   'a',
   'an',
   'new',
+  'pc',
+  'pcs',
+  'piece',
+  'pieces',
+  'bar',
+  'bars',
+  'unit',
+  'units',
+  'multipack',
+  'combo',
+  'box',
+  'jar',
+  'tin',
+  'tub',
+  'pouch',
+  'bottle',
+  'sachet',
+  'carton',
 ]);
 
 export function normalizeText(value: string): string {
@@ -78,6 +103,7 @@ export function tokenize(value: string): string[] {
     // Drop pure size tokens so "500g" doesn't skew name overlap.
     if (/^\d+(g|kg|ml|l|pc|pack|dozen)?$/.test(token)) continue;
     const mapped = SYNONYMS[token] ?? token;
+    if (STOP_WORDS.has(mapped)) continue;
     if (!out.includes(mapped)) {
       out.push(mapped);
     }

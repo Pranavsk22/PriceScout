@@ -12,6 +12,7 @@ import {
 } from '@/core';
 import type { LiveTabBridge } from '../shared/bridge-types';
 import { verifyCartViaBridge } from '../shared/cart-verify';
+import { buildCleanSearchQuery } from '../shared/dom-helpers';
 import { createLinkOnlyStoreAdapter } from '../shared/linkOnlyAdapter';
 import { INSTAMART_SELECTORS } from './selectors';
 
@@ -62,7 +63,7 @@ export function createLiveInstamartAdapter(
     },
 
     async search(item: RequestedItem): Promise<Listing[]> {
-      const query = [item.brand, item.variant, item.name].filter(Boolean).join(' ').trim();
+      const query = buildCleanSearchQuery(item);
       const activeTabId = await ensureTab(INSTAMART_SELECTORS.searchUrl(query));
       return bridge.sendCommand<Listing[]>(activeTabId, {
         cmd: 'PS_STORE_SEARCH',

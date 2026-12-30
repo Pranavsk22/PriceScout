@@ -198,6 +198,9 @@ const VARIANT_PHRASES: readonly string[] = [
   'black',
 ];
 
+const WEIGHT_VOLUME_UNIT_PATTERN =
+  /\b(\d+(?:\.\d+)?)\s*(grams?|gms?|gm|g|kilograms?|kilos?|kgs?|kg|millilit(?:re|er)s?|ml|lit(?:re|er)s?|ltrs?|ltr|lt|l)\b/i;
+
 const UNIT_PATTERN =
   /\b(\d+(?:\.\d+)?)\s*(grams?|gms?|gm|g|kilograms?|kilos?|kgs?|kg|millilit(?:re|er)s?|ml|lit(?:re|er)s?|ltrs?|ltr|lt|l|pieces?|pcs?|pc|packets?|pkts?|packs?|pack|dozen|doz|dz)\b/i;
 
@@ -272,9 +275,10 @@ export function parseGroceryLine(rawLine: string, index = 0): RequestedItem | nu
   }
 
   // Extract pack size and unit (e.g., "500g", "1 kg", "1L", "12 pcs", "1 dozen").
+  // Prefer weight/volume over parenthetical counts so "(4 pieces) 50g" parses as "50 g", not "4 pc".
   let packSize: number | undefined;
   let unit: Unit | undefined;
-  const unitMatch = working.match(UNIT_PATTERN);
+  const unitMatch = working.match(WEIGHT_VOLUME_UNIT_PATTERN) ?? working.match(UNIT_PATTERN);
   if (unitMatch?.[1] && unitMatch[2]) {
     const parsedSize = Number.parseFloat(unitMatch[1]);
     const mappedUnit = UNIT_ALIASES[unitMatch[2].toLowerCase()];
@@ -325,8 +329,10 @@ export function parseGroceryLine(rawLine: string, index = 0): RequestedItem | nu
     }
   }
 
-  // Clean stray separators left after stripping tokens.
-  const remainingName = normalizeSpaces(working.replace(/^[,;\-–/]+|[,;\-–/]+$/g, ''));
+  // Clean stray separators and empty parentheses left after stripping tokens.
+  const remainingName = normalizeSpaces(
+    working.replace(/\(\s*\)/g, ' ').replace(/^[,;\-–/]+|[,;\-–/]+$/g, ''),
+  );
 
   const name = remainingName || [brand, variant].filter(Boolean).join(' ') || cleaned;
 

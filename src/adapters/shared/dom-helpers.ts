@@ -1,5 +1,23 @@
-import type { Unit } from '@/core';
+import type { RequestedItem, Unit } from '@/core';
 import type { Paise } from '@/core';
+
+/**
+ * Builds a clean store search query by stripping parenthetical pack counts (e.g. "(4 pieces)"),
+ * trailing rating decimals (e.g. "4.3"), and stray punctuation that break strict store search
+ * engines (Swiggy Instamart, Flipkart, BigBasket).
+ */
+export function buildCleanSearchQuery(item: RequestedItem): string {
+  const raw = [item.brand, item.variant, item.name].filter(Boolean).join(' ');
+  return raw
+    .replace(
+      /\s*\([^)]*\b(?:pcs?|pieces?|packs?|pkts?|units?|multipack|combo)\b[^)]*\)/gi,
+      ' ',
+    )
+    .replace(/[()[\]{}]+/g, ' ')
+    .replace(/\s+[1-5]\.\d\s*$/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 
 /**
  * Parses an Indian Rupee display string such as "₹1,249", "Rs. 57.50", or "MRP ₹74"

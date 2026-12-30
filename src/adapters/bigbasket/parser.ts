@@ -49,8 +49,9 @@ export function cleanBigBasketTitle(raw: string): string {
     .replace(/\b(ratings?|reviews?)(\d)/gi, '$1 $2')
     // Remove rating decimal + count + label (e.g. "4.2 19,130 Ratings" or "4.219130 Ratings")
     .replace(/\s*\d+(?:\.\d+)?(?:\s*[\d,]+)?\s*(?:ratings?|reviews?)\b/gi, ' ')
-    // Also strip standalone trailing "4.2 (123)" rating suffix
-    .replace(/\s+\d\.\d\s*\(\d[\d,kKmM.]*\)\s*$/g, ' ')
+    // Also strip standalone trailing "4.2 (123)" or bare "4.3" star-rating suffix
+    .replace(/\s+[1-5]\.\d\s*\(\d[\d,kKmM.]*\)\s*$/g, ' ')
+    .replace(/\s+[1-5]\.\d\s*$/g, ' ')
     // Split glued brand/product words (e.g. "AmulTaaza" -> "Amul Taaza", leaving "McCain" / "KitKat" intact)
     .replace(/([a-z]{3,})([A-Z][a-z]{3,})/g, '$1 $2')
     .replace(/\s+/g, ' ')

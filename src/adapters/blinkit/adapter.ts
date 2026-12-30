@@ -12,6 +12,7 @@ import {
 } from '@/core';
 import type { LiveTabBridge } from '../shared/bridge-types';
 import { verifyCartViaBridge } from '../shared/cart-verify';
+import { buildCleanSearchQuery } from '../shared/dom-helpers';
 import { BLINKIT_SELECTORS } from './selectors';
 
 export interface LiveBlinkitAdapterOptions {
@@ -61,7 +62,7 @@ export function createLiveBlinkitAdapter(options: LiveBlinkitAdapterOptions): St
 
     async search(item: RequestedItem): Promise<Listing[]> {
       // Natural phrase order ("Maggi masala Noodles") ranks the exact pack higher than "Maggi Noodles masala".
-      const query = [item.brand, item.variant, item.name].filter(Boolean).join(' ').trim();
+      const query = buildCleanSearchQuery(item);
       const activeTabId = await ensureTab(BLINKIT_SELECTORS.searchUrl(query));
       return bridge.sendCommand<Listing[]>(activeTabId, {
         cmd: 'PS_STORE_SEARCH',

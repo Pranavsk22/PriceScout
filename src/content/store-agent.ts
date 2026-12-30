@@ -1333,7 +1333,6 @@ export async function handleGetLocation(
 
   // Auto-populate the user's PIN code whenever location is unset, conflicts, or doesn't
   // match the requested target PIN across all stores (including Zepto "Home" -> 600020).
-  const prevRawLocation = rawLocation;
   let autoSwitchedLabelWithoutPin = false;
   const shouldAutoSet =
     !rawLocation ||
@@ -1360,12 +1359,7 @@ export async function handleGetLocation(
             }
           }
           if (!val || NO_LOCATION_SET_PATTERN.test(val)) return null;
-          if (
-            storeId === 'zepto' &&
-            prevRawLocation &&
-            val !== prevRawLocation &&
-            !extractPinCode(val)
-          ) {
+          if (storeId === 'zepto' && !extractPinCode(val)) {
             return val;
           }
           return null;
@@ -1377,8 +1371,6 @@ export async function handleGetLocation(
         if (
           storeId === 'zepto' &&
           !updated.includes(targetPinCode) &&
-          prevRawLocation &&
-          updated !== prevRawLocation &&
           !extractPinCode(updated)
         ) {
           autoSwitchedLabelWithoutPin = true;

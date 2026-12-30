@@ -12,6 +12,7 @@ import {
 } from '@/core';
 import type { LiveTabBridge } from '../shared/bridge-types';
 import { verifyCartViaBridge } from '../shared/cart-verify';
+import { buildCleanSearchQuery } from '../shared/dom-helpers';
 import { ZEPTO_SELECTORS } from './selectors';
 
 export interface LiveZeptoAdapterOptions {
@@ -63,7 +64,7 @@ export function createLiveZeptoAdapter(options: LiveZeptoAdapterOptions): StoreA
       // Zepto's search ranks more accurately with natural phrase order.
       // Try in-page SPA search first so items stay inside the same hydrated tab; only switch
       // to direct /search navigation after 2 consecutive SPA-search misses.
-      const query = [item.brand, item.variant, item.name].filter(Boolean).join(' ').trim();
+      const query = buildCleanSearchQuery(item);
       if (tabId !== undefined && spaSearchFailures < 2) {
         try {
           const res = await bridge.sendCommand<Listing[]>(tabId, {
