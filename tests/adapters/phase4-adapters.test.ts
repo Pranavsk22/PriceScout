@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createAmazonAdapter } from '@/adapters/amazon/adapter';
 import { parseAmazonCards } from '@/adapters/amazon/parser';
 import { createBigBasketAdapter } from '@/adapters/bigbasket/adapter';
-import { parseBigBasketCards } from '@/adapters/bigbasket/parser';
+import { cleanBigBasketTitle, parseBigBasketCards } from '@/adapters/bigbasket/parser';
 import { createFlipkartAdapter } from '@/adapters/flipkart/adapter';
 import { parseFlipkartCards } from '@/adapters/flipkart/parser';
 import { createInstamartAdapter } from '@/adapters/instamart/adapter';
@@ -194,6 +194,34 @@ describe('Phase 4 card parsers', () => {
       productId: '400123',
       pricePaise: 7800,
       mrpPaise: 8000,
+    });
+  });
+
+  it('cleans glued BigBasket titles, strips rating blobs, and keeps McCain intact', () => {
+    expect(
+      cleanBigBasketTitle(
+        'AmulTaaza Homogenised Toned Milk4.219130 Ratings200 ml - Tetra Pak',
+      ),
+    ).toBe('Amul Taaza Homogenised Toned Milk');
+    expect(cleanBigBasketTitle('Tata SoulfullButter No Maida Rusk4.326 Ratings200 g')).toBe(
+      'Tata Soulfull Butter No Maida Rusk',
+    );
+    expect(cleanBigBasketTitle('McCain French Fries 4.5 1,240 Ratings')).toBe(
+      'McCain French Fries',
+    );
+
+    const parsed = parseBigBasketCards([
+      {
+        href: '/pd/900200/amul-taaza-200ml/',
+        title: 'AmulTaaza Homogenised Toned Milk4.219130 Ratings200 ml - Tetra Pak',
+        sellingPriceText: '₹18',
+      },
+    ]);
+    expect(parsed[0]).toMatchObject({
+      title: 'Amul Taaza Homogenised Toned Milk',
+      packSize: 200,
+      unit: 'ml',
+      pricePaise: 1800,
     });
   });
 

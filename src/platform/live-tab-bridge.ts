@@ -18,40 +18,30 @@ function delay(ms: number): Promise<void> {
 }
 
 /**
- * Briefly activates a stalled background tab so Next.js/SPA apps that refuse to boot
- * while `document.visibilityState === 'hidden'` (confirmed live on Zepto /search)
- * hydrate immediately, then ALWAYS restores the user's previous active tab in `finally`.
+ * Moves a stalled background tab ONCE into its own unfocused popup window (`focused: false`)
+ * so Chromium wakes Next.js/SPA hydration without switching tabs or stealing focus in the
+ * user's main window. The tab ID remains tracked by `OwnedTabTracker` and closes on run end.
  */
-async function withWokenTab<T>(tabId: number, run: () => Promise<T>): Promise<T> {
-  if (typeof chrome === 'undefined' || !chrome.tabs?.get || !chrome.tabs?.update) {
-    return run();
+async function ensureBackgroundVisibleTab(
+  tabId: number,
+  movedTabIds: Set<number>,
+): Promise<boolean> {
+  if (movedTabIds.has(tabId) || typeof chrome === 'undefined' || !chrome.windows?.create) {
+    return false;
   }
-  let prevTabId: number | undefined;
   try {
-    const targetTab = await chrome.tabs.get(tabId);
-    if (chrome.tabs.query && targetTab.windowId !== undefined) {
-      const [activeTab] = await chrome.tabs.query({
-        active: true,
-        windowId: targetTab.windowId,
-      });
-      if (activeTab?.id !== undefined && activeTab.id !== tabId) {
-        prevTabId = activeTab.id;
-      }
-    }
-    if (!targetTab.active) {
-      await chrome.tabs.update(tabId, { active: true });
-      await delay(400);
-    }
+    await chrome.windows.create({
+      tabId,
+      focused: false,
+      type: 'popup',
+      width: 1024,
+      height: 768,
+    });
+    movedTabIds.add(tabId);
+    await delay(650);
+    return true;
   } catch {
-    // Proceed even if querying previous tab fails; run() reports real errors.
-  }
-
-  try {
-    return await run();
-  } finally {
-    if (prevTabId !== undefined) {
-      await chrome.tabs.update(prevTabId, { active: true }).catch(() => undefined);
-    }
+    return false;
   }
 }
 
@@ -164,6 +154,7 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
  */
 export function createChromeLiveTabBridge(tabTracker: OwnedTabTracker): LiveTabBridge {
   const storeTabs = new Map<StoreId, number>();
+  const movedTabIds = new Set<number>();
 
   async function verifyPermission(storeId: StoreId): Promise<void> {
     const granted = await hasStoreHostPermission(storeId);
@@ -220,14 +211,13 @@ export function createChromeLiveTabBridge(tabTracker: OwnedTabTracker): LiveTabB
       } catch (err) {
         const msg = err instanceof Error ? err.message : '';
         // Zepto cold-loaded /search freezes at bodyLen=0 while document.visibilityState === 'hidden'.
-        // Briefly activate the tab to wake Next.js bootstrap (zero reload), then restore user's tab.
+        // Move ONLY that stalled tab ONCE into an unfocused popup window (never switches the user's active tab).
         if (/HIDDEN_TAB_STALL/i.test(msg)) {
-          return withWokenTab(tabId, () =>
-            withTimeout(
-              sendStoreCommand<T>(tabId, request),
-              COMMAND_TIMEOUT_MS,
-              `Store command ${request.cmd}`,
-            ),
+          await ensureBackgroundVisibleTab(tabId, movedTabIds);
+          return withTimeout(
+            sendStoreCommand<T>(tabId, request),
+            COMMAND_TIMEOUT_MS,
+            `Store command ${request.cmd}`,
           );
         }
         // If a fast SPA redirect replaced the frame, re-inject once and retry cleanly.

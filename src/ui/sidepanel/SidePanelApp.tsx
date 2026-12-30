@@ -668,7 +668,11 @@ export function SidePanelApp({ layout = 'sidepanel' }: SidePanelAppProps) {
             )}
 
             {tab === 'matrix' && (
-              <MatrixView run={run} evaluationsByItemAndStore={evaluationsByItemAndStore} />
+              <MatrixView
+                run={run}
+                evaluationsByItemAndStore={evaluationsByItemAndStore}
+                selectedOverrides={selectedOverrides}
+              />
             )}
           </div>
         </div>

@@ -25,11 +25,33 @@ src/
 tests/            Vitest unit/property/adapter/orchestrator tests + Playwright build smoke test
 ```
 
-## Scripts
+## Quick install (no coding required — Chrome & Edge)
+
+You do **not** need Node.js, `npm install`, or any terminal commands.
+
+### Option 1: Direct extension zip (fastest)
+
+1. Download the pre-built extension zip for your browser:
+   - **Google Chrome:** [Download pricescout-chrome.zip](https://github.com/Pranavsk22/PriceScout/raw/main/downloads/pricescout-chrome.zip)
+   - **Microsoft Edge:** [Download pricescout-edge.zip](https://github.com/Pranavsk22/PriceScout/raw/main/downloads/pricescout-edge.zip)
+2. Right-click the downloaded `.zip` file → **Extract All…** (Windows) or double-click (Mac).
+3. Open `chrome://extensions` (Chrome) or `edge://extensions` (Edge).
+4. Turn on **Developer mode**.
+5. Click **Load unpacked** and select the extracted folder (the folder that contains `manifest.json`).
+6. Pin **PriceScout** from the extensions toolbar icon and open it!
+
+### Option 2: GitHub "Download ZIP"
+
+1. Click the green **Code** button on this page → **Download ZIP**, then extract it.
+2. Open `chrome://extensions` (or `edge://extensions`) → turn on **Developer mode** → click **Load unpacked**.
+3. Select `PriceScout-main/extension/chrome` (for Chrome) or `PriceScout-main/extension/edge` (for Edge).
+
+> **Tip:** See [install-guide.md](Docs/install-guide.md) for first-time setup (entering your PIN code once, enabling live stores, and signing into Swiggy if you want Instamart).
+
+## For developers (build from source)
 
 ```bash
-npm run dev           # Start WXT dev mode (Chrome)
-npm run dev:edge      # Start WXT dev mode (Edge)
+npm install
 npm run build         # Production build -> .output/chrome-mv3/
 npm run build:edge    # Production build -> .output/edge-mv3/
 npm run typecheck     # wxt prepare && tsc --noEmit
@@ -39,14 +61,6 @@ npm run test          # Vitest unit, contract, property, and orchestrator tests
 npm run test:coverage # Vitest coverage (enforces >= 90% line coverage on src/core)
 npm run test:e2e      # Playwright manifest & permission smoke test
 ```
-
-## Install in developer mode (Chrome / Edge)
-
-1. Run `npm install && npm run build`.
-2. Open `chrome://extensions` (or `edge://extensions`).
-3. Turn on **Developer mode**.
-4. Click **Load unpacked** and select `.output/chrome-mv3`.
-5. Click the **PriceScout** toolbar icon to open the side panel.
 
 ## Try Phase 1 Simulation Mode
 

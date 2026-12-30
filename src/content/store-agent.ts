@@ -74,6 +74,26 @@ function cleanText(raw: string | null | undefined, maxLen = 180): string {
   return (raw ?? '').replace(/\s+/g, ' ').trim().slice(0, maxLen);
 }
 
+/**
+ * Joins visible descendant text nodes with single spaces so sibling inline/block elements
+ * (e.g. BigBasket's <h3><span>Amul</span><span>Taaza...</span></h3>) never glue together.
+ */
+function extractSpacedText(el: Element | null | undefined, maxLen = 180): string {
+  if (!el) return '';
+  const parts: string[] = [];
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  let node = walker.nextNode();
+  while (node) {
+    const parentTag = node.parentElement?.tagName.toLowerCase();
+    if (parentTag !== 'script' && parentTag !== 'style' && parentTag !== 'svg') {
+      const val = (node.nodeValue ?? '').replace(/\s+/g, ' ').trim();
+      if (val.length > 0) parts.push(val);
+    }
+    node = walker.nextNode();
+  }
+  return parts.join(' ').replace(/\s+/g, ' ').trim().slice(0, maxLen);
+}
+
 function readableElementText(el: Element, maxLen = 200, separator = ' · '): string {
   const inner = (el as HTMLElement).innerText;
   if (inner && inner.trim().length > 0) {
@@ -137,6 +157,28 @@ function setReactInputValue(input: HTMLInputElement, value: string): void {
 }
 
 function readZeptoLocationText(): string {
+  const exactTrigger = document.querySelector(
+    'button[class*="location-eta__button"]',
+  ) as HTMLElement | null;
+  if (exactTrigger) {
+    const exactText = readElementLocationText(exactTrigger);
+    if (exactText && exactText.length >= 2 && !CATEGORY_NAV_PATTERN.test(exactText)) {
+      return exactText;
+    }
+  }
+  const dialogBtns = document.querySelectorAll('header button[aria-haspopup="dialog"]');
+  for (const btn of dialogBtns) {
+    const text = readElementLocationText(btn);
+    if (
+      text &&
+      text.length >= 2 &&
+      !CATEGORY_NAV_PATTERN.test(text) &&
+      !/\b(cart|login|sign\s*in|profile|account|menu)\b/i.test(text)
+    ) {
+      return text;
+    }
+  }
+
   const candidates = document.querySelectorAll(ZEPTO_SELECTORS.locationButton);
   let fallbackShortLabel = '';
 
@@ -209,12 +251,11 @@ function readBlinkitLocationText(): string {
 }
 
 function readElementLocationText(el: Element): string {
+  const spaced = stripZeroWidth(extractSpacedText(el, 180));
   const tc = stripZeroWidth(cleanText(el.textContent, 180));
-  const readable = stripZeroWidth(readableElementText(el, 180));
-  if (/\b[1-9]\d{5}\b/.test(tc) && !/\b[1-9]\d{5}\b/.test(readable)) {
-    return tc;
-  }
-  return readable || tc;
+  if (/\b[1-9]\d{5}\b/.test(spaced)) return spaced;
+  if (/\b[1-9]\d{5}\b/.test(tc)) return tc;
+  return spaced || tc;
 }
 
 function getGenericStoreSelectors(storeId: Exclude<StoreId, 'zepto' | 'blinkit'>) {
@@ -269,6 +310,165 @@ function readLocationTextForStore(storeId: StoreId): string {
   return fallbackLabeled || fallbackFirst;
 }
 
+function findLocationTrigger(storeId: StoreId): HTMLElement | null {
+  if (storeId === 'zepto') {
+    const exactLocBtn = document.querySelector(
+      'button[class*="location-eta__button"]',
+    ) as HTMLElement | null;
+    if (exactLocBtn) return exactLocBtn;
+    const dialogBtns = document.querySelectorAll('header button[aria-haspopup="dialog"]');
+    for (const btn of dialogBtns) {
+      const label = cleanText(
+        `${btn.textContent ?? ''} ${btn.getAttribute('aria-label') ?? ''}`,
+        120,
+      );
+      if (!/\b(cart|login|sign\s*in|profile|account|menu)\b/i.test(label)) {
+        return btn as HTMLElement;
+      }
+    }
+  }
+  if (storeId === 'blinkit') {
+    const bar = document.querySelector(
+      '[class*="LocationBar__Container"], [class*="LocationBar__Subtitle"], [data-test-id="location-bar"]',
+    ) as HTMLElement | null;
+    if (bar) return bar;
+  }
+  if (storeId === 'flipkart') {
+    const fkTextTrigger = document.querySelector('div.p0qM3H') as HTMLElement | null;
+    if (fkTextTrigger) return fkTextTrigger;
+    const fkWrapTrigger = document.querySelector('.J0Wg6e') as HTMLElement | null;
+    if (fkWrapTrigger) return fkWrapTrigger;
+  }
+
+  const triggerSelector =
+    storeId === 'zepto'
+      ? ZEPTO_SELECTORS.locationButton
+      : storeId === 'blinkit'
+        ? BLINKIT_SELECTORS.locationHeader
+        : getGenericStoreSelectors(storeId).locationButton;
+
+  const triggers = [...document.querySelectorAll(triggerSelector)];
+  let chosenTrigger: HTMLElement | null = null;
+  let fallbackPinTrigger: HTMLElement | null = null;
+  let fallbackDeliverTrigger: HTMLElement | null = null;
+
+  for (const el of triggers) {
+    if (el.closest('nav')) continue;
+    const text = stripZeroWidth(cleanText(el.textContent, 160));
+    if (!text || CATEGORY_NAV_PATTERN.test(text)) continue;
+    if (NO_LOCATION_SET_PATTERN.test(text)) {
+      chosenTrigger = el as HTMLElement;
+      break;
+    }
+    if (!fallbackPinTrigger && /\b[1-9]\d{5}\b/.test(text)) {
+      fallbackPinTrigger = el as HTMLElement;
+    } else if (
+      !fallbackDeliverTrigger &&
+      /\b(deliver(?:y|ing)?\s+to|delivery\s+in|pincode)\b/i.test(text)
+    ) {
+      fallbackDeliverTrigger = el as HTMLElement;
+    }
+  }
+
+  return chosenTrigger ?? fallbackPinTrigger ?? fallbackDeliverTrigger;
+}
+
+function submitFormOrEnter(input: HTMLInputElement): void {
+  input.focus();
+  const enterInit: KeyboardEventInit = {
+    key: 'Enter',
+    code: 'Enter',
+    keyCode: 13,
+    which: 13,
+    bubbles: true,
+    cancelable: true,
+  };
+  // Always dispatch Enter key events first because React inputs may bind onKeyDown instead of form onSubmit.
+  input.dispatchEvent(new KeyboardEvent('keydown', enterInit));
+  input.dispatchEvent(new KeyboardEvent('keypress', enterInit));
+  input.dispatchEvent(new KeyboardEvent('keyup', enterInit));
+
+  const form = input.closest('form');
+  if (form) {
+    if (typeof form.requestSubmit === 'function') {
+      try {
+        form.requestSubmit();
+        return;
+      } catch {
+        // Fall through to submit event.
+      }
+    }
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  }
+}
+
+/**
+ * Fallback for Flipkart Grocery when the popover refuses to open or ignores synthetic Enter.
+ * Fires the exact same public serviceability request the page itself sends (credentials: include,
+ * never reads cookies or bypasses login/CAPTCHA) and verifies the returned pincode matches.
+ */
+async function applyFlipkartPinViaApi(targetPinCode: string): Promise<boolean> {
+  if (!/^\d{6}$/.test(targetPinCode) || typeof fetch !== 'function') return false;
+  try {
+    const res = await fetch(FLIPKART_SELECTORS.serviceabilityUrl, {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'content-type': 'application/json',
+        'x-user-agent': `${navigator.userAgent} FKUA/website/42/website/Desktop`,
+      },
+      body: JSON.stringify({
+        locationContext: { pincode: targetPinCode },
+        marketplaceContext: { marketplace: 'GROCERY' },
+      }),
+    });
+    if (!res.ok) return false;
+    const json = (await res.json()) as {
+      RESPONSE?: { pincode?: string };
+      STATUS_CODE?: number;
+    };
+    return json.STATUS_CODE === 200 && String(json.RESPONSE?.pincode ?? '') === targetPinCode;
+  } catch {
+    return false;
+  }
+}
+
+function findBestLocationSuggestion(
+  storeId: StoreId,
+  input: HTMLInputElement,
+  suggestionSelector: string,
+  targetPinCode: string,
+): HTMLElement | null {
+  const options = [...document.querySelectorAll(suggestionSelector)];
+  const matching: Array<{ el: HTMLElement; text: string }> = [];
+
+  for (const opt of options) {
+    if (opt === input || opt.contains(input)) continue;
+    if (opt.closest('nav, header') && opt.children.length > 4) continue;
+    const aria = cleanText(opt.getAttribute('aria-label'), 80);
+    if (/\b(close|back)\b/i.test(aria)) continue;
+    const text = stripZeroWidth(extractSpacedText(opt, 220));
+    if (text.length >= 6 && text.length <= 220 && text.includes(targetPinCode)) {
+      matching.push({ el: opt as HTMLElement, text });
+    }
+  }
+
+  if (matching.length === 0) return null;
+
+  // Prefer leaf/deepest matching row items so we never click a modal wrapper that contains multiple rows.
+  const deepest = matching.filter(
+    ({ el }) => !matching.some((other) => other.el !== el && el.contains(other.el)),
+  );
+  const candidates = deepest.length > 0 ? deepest : matching;
+
+  if (storeId === 'blinkit') {
+    const namedRow = candidates.find(({ text }) => /[a-z]{3,}/i.test(text));
+    if (namedRow) return namedRow.el;
+  }
+
+  return candidates[0]!.el;
+}
+
 /**
  * Automatically fills a guest location / PIN-code prompt across supported stores using the
  * user's provided PIN code (never touches login, OTP, saved account addresses, or checkout).
@@ -282,40 +482,11 @@ export async function tryAutoSelectLocation(
   const selectors = getStoreSelectors(storeId);
   const inputSelector = selectors.locationInput;
   const suggestionSelector = selectors.locationSuggestion;
-  const triggerSelector =
-    storeId === 'zepto'
-      ? ZEPTO_SELECTORS.locationButton
-      : storeId === 'blinkit'
-        ? BLINKIT_SELECTORS.locationHeader
-        : getGenericStoreSelectors(storeId).locationButton;
 
   let input = document.querySelector(inputSelector) as HTMLInputElement | null;
 
   if (!input) {
-    const triggers = [...document.querySelectorAll(triggerSelector)];
-    let chosenTrigger: HTMLElement | null = null;
-    let fallbackPinTrigger: HTMLElement | null = null;
-    let fallbackDeliverTrigger: HTMLElement | null = null;
-
-    for (const el of triggers) {
-      if (el.closest('nav')) continue;
-      const text = stripZeroWidth(cleanText(el.textContent, 160));
-      if (!text || CATEGORY_NAV_PATTERN.test(text)) continue;
-      if (NO_LOCATION_SET_PATTERN.test(text)) {
-        chosenTrigger = el as HTMLElement;
-        break;
-      }
-      if (!fallbackPinTrigger && /\b[1-9]\d{5}\b/.test(text)) {
-        fallbackPinTrigger = el as HTMLElement;
-      } else if (
-        !fallbackDeliverTrigger &&
-        /\b(deliver(?:y|ing)?\s+to|delivery\s+in|pincode)\b/i.test(text)
-      ) {
-        fallbackDeliverTrigger = el as HTMLElement;
-      }
-    }
-
-    const trigger = chosenTrigger ?? fallbackPinTrigger ?? fallbackDeliverTrigger;
+    const trigger = findLocationTrigger(storeId);
     if (trigger) {
       assertNotCheckoutAction(trigger.textContent ?? 'location');
       trigger.click();
@@ -329,22 +500,15 @@ export async function tryAutoSelectLocation(
 
   if (!input) return false;
 
+  // Clear any pre-filled PIN (e.g. Flipkart input.gDxKQ1 holds "600063") before typing the new PIN.
   input.focus();
+  setReactInputValue(input, '');
+  await new Promise((resolve) => setTimeout(resolve, 40));
   setReactInputValue(input, targetPinCode);
+  await new Promise((resolve) => setTimeout(resolve, 100));
 
   const matchEl = await waitForValue(
-    () => {
-      const options = document.querySelectorAll(suggestionSelector);
-      for (const opt of options) {
-        if (opt === input || opt.contains(input)) continue;
-        if (opt.closest('nav, header') && opt.children.length > 4) continue;
-        const text = stripZeroWidth(cleanText(opt.textContent, 200));
-        if (text.length >= 6 && text.length <= 200 && text.includes(targetPinCode)) {
-          return opt as HTMLElement;
-        }
-      }
-      return null;
-    },
+    () => findBestLocationSuggestion(storeId, input, suggestionSelector, targetPinCode),
     storeId === 'amazon' || storeId === 'flipkart' ? 600 : 3_500,
     200,
   );
@@ -362,19 +526,8 @@ export async function tryAutoSelectLocation(
       }
     }
     if (storeId === 'flipkart') {
-      input.focus();
-      const enterInit: KeyboardEventInit = {
-        key: 'Enter',
-        code: 'Enter',
-        keyCode: 13,
-        which: 13,
-        bubbles: true,
-        cancelable: true,
-      };
-      input.dispatchEvent(new KeyboardEvent('keydown', enterInit));
-      input.dispatchEvent(new KeyboardEvent('keypress', enterInit));
-      input.dispatchEvent(new KeyboardEvent('keyup', enterInit));
-      await new Promise((resolve) => setTimeout(resolve, 700));
+      submitFormOrEnter(input);
+      await new Promise((resolve) => setTimeout(resolve, 800));
       return true;
     }
     return false;
@@ -382,30 +535,44 @@ export async function tryAutoSelectLocation(
   assertNotCheckoutAction(matchEl.textContent ?? '');
   matchEl.click();
 
-  // Some stores show a second "Confirm Location" button after picking a suggestion.
+  // Zepto opens a separate "Location Information" overlay with "Confirm & Continue" (aria-label="Confirm Action").
   const confirmBtn = await waitForValue(
     () => {
+      if (storeId === 'zepto') {
+        const directConfirm = document.querySelector(
+          ZEPTO_SELECTORS.locationConfirm,
+        ) as HTMLElement | null;
+        if (directConfirm) return directConfirm;
+      }
       const buttons = document.querySelectorAll('button, [role="button"]');
       for (const btn of buttons) {
         const label = cleanText(btn.textContent, 60);
+        const aria = cleanText(btn.getAttribute('aria-label'), 60);
         if (
-          /^(confirm|confirm location|confirm address|use this location|done)$/i.test(label)
+          /^(confirm(\s*&\s*continue|\s+location|\s+address)?|use this location|done)$/i.test(
+            label,
+          ) ||
+          /^confirm\s+action$/i.test(aria)
         ) {
           return btn as HTMLElement;
         }
       }
       return null;
     },
-    1_500,
+    storeId === 'zepto' ? 4_000 : 1_500,
     200,
   );
 
   if (confirmBtn) {
-    assertNotCheckoutAction(confirmBtn.textContent ?? '');
+    assertNotCheckoutAction(
+      confirmBtn.textContent ?? confirmBtn.getAttribute('aria-label') ?? '',
+    );
     confirmBtn.click();
+    await new Promise((resolve) => setTimeout(resolve, 800));
+  } else {
+    await new Promise((resolve) => setTimeout(resolve, 600));
   }
 
-  await new Promise((resolve) => setTimeout(resolve, 600));
   return true;
 }
 
@@ -948,10 +1115,7 @@ export function readGenericStoreCardsFromDom(storeId: StoreId) {
 
     if (storeId === 'instamart') {
       title =
-        cleanText(
-          node.querySelector(INSTAMART_SELECTORS.productTitleExact)?.textContent,
-          180,
-        ) ||
+        extractSpacedText(node.querySelector(INSTAMART_SELECTORS.productTitleExact), 180) ||
         inferCardTitle(node, imgAlt) ||
         imgAlt ||
         undefined;
@@ -966,16 +1130,28 @@ export function readGenericStoreCardsFromDom(storeId: StoreId) {
         isOutOfStock = true;
       }
     } else if (storeId === 'bigbasket') {
-      const brand = cleanText(
-        node.querySelector(BIGBASKET_SELECTORS.productBrand)?.textContent,
-        60,
-      );
-      const name = cleanText(
-        node.querySelector(BIGBASKET_SELECTORS.productTitle)?.textContent,
-        160,
-      );
+      const brandEl = node.querySelector(BIGBASKET_SELECTORS.productBrand);
+      const titleEl = node.querySelector(BIGBASKET_SELECTORS.productTitle);
+      const brand = extractSpacedText(brandEl, 60);
+      let name = '';
+      if (titleEl) {
+        const clone = titleEl.cloneNode(true) as Element;
+        for (const extra of clone.querySelectorAll(
+          `${BIGBASKET_SELECTORS.packSize}, [class*="Rating" i], [class*="Review" i]`,
+        )) {
+          extra.remove();
+        }
+        name = extractSpacedText(clone, 180);
+      }
+      // Remove leading glued brand or ratings before combining cleanly with a space.
       if (brand && name) {
-        title = name.toLowerCase().startsWith(brand.toLowerCase()) ? name : `${brand} ${name}`;
+        const normBrand = brand.toLowerCase();
+        const normName = name.toLowerCase();
+        title = normName.startsWith(normBrand)
+          ? name.slice(0, brand.length).trim() +
+            (name.slice(brand.length).startsWith(' ') ? '' : ' ') +
+            name.slice(brand.length).trim()
+          : `${brand} ${name}`;
       } else {
         title = name || inferCardTitle(node, imgAlt) || imgAlt || undefined;
       }
@@ -984,7 +1160,7 @@ export function readGenericStoreCardsFromDom(storeId: StoreId) {
         24,
       );
       const mp = cleanText(node.querySelector(BIGBASKET_SELECTORS.mrpPrice)?.textContent, 24);
-      const pk = cleanText(node.querySelector(BIGBASKET_SELECTORS.packSize)?.textContent, 40);
+      const pk = extractSpacedText(node.querySelector(BIGBASKET_SELECTORS.packSize), 40);
       if (sp && /\d/.test(sp)) sellingPriceText = sp;
       if (mp && /\d/.test(mp)) mrpText = mp;
       if (pk && parsePackFromText(pk)) packText = pk;
@@ -999,7 +1175,7 @@ export function readGenericStoreCardsFromDom(storeId: StoreId) {
         24,
       );
       const mp = cleanText(node.querySelector(FLIPKART_SELECTORS.mrpPrice)?.textContent, 24);
-      const pk = cleanText(node.querySelector(FLIPKART_SELECTORS.packSize)?.textContent, 40);
+      const pk = extractSpacedText(node.querySelector(FLIPKART_SELECTORS.packSize), 40);
       if (sp && /\d/.test(sp)) sellingPriceText = sp.startsWith('₹') ? sp : `₹${sp}`;
       if (mp && /\d/.test(mp)) mrpText = mp.startsWith('₹') ? mp : `₹${mp}`;
       if (pk && parsePackFromText(pk)) packText = pk;
@@ -1021,10 +1197,7 @@ export function readGenericStoreCardsFromDom(storeId: StoreId) {
     } else if (storeId === 'amazon') {
       const titleEl = node.querySelector(AMAZON_SELECTORS.productTitle);
       title =
-        cleanText(titleEl?.textContent, 180) ||
-        inferCardTitle(node, imgAlt) ||
-        imgAlt ||
-        undefined;
+        extractSpacedText(titleEl, 180) || inferCardTitle(node, imgAlt) || imgAlt || undefined;
       const sp = cleanText(node.querySelector(AMAZON_SELECTORS.sellingPrice)?.textContent, 24);
       const mp = cleanText(node.querySelector(AMAZON_SELECTORS.mrpPrice)?.textContent, 24);
       if (sp && /\d/.test(sp)) sellingPriceText = sp;
@@ -1127,19 +1300,16 @@ export async function handleGetLocation(
   const hasConflictingPin = Boolean(
     initialComparison?.detectedPin && initialComparison.detectedPin !== targetPinCode,
   );
-  const autoFillOnUnmatchedLabel =
-    storeId === 'amazon' ||
-    storeId === 'flipkart' ||
-    storeId === 'bigbasket' ||
-    storeId === 'instamart';
 
-  // Auto-populate the user's PIN code whenever location is unset, conflicts, or (on PIN-entry
-  // stores) doesn't yet match the target PIN.
+  // Auto-populate the user's PIN code whenever location is unset, conflicts, or doesn't
+  // match the requested target PIN across all stores (including Zepto "Home" -> 600020).
+  const prevRawLocation = rawLocation;
+  let autoSwitchedLabelWithoutPin = false;
   const shouldAutoSet =
     !rawLocation ||
     NO_LOCATION_SET_PATTERN.test(rawLocation) ||
     hasConflictingPin ||
-    (autoFillOnUnmatchedLabel && !initialComparison?.matches);
+    !initialComparison?.matches;
 
   if (shouldAutoSet) {
     const autoSet = await tryAutoSelectLocation(storeId, targetPinCode);
@@ -1148,15 +1318,45 @@ export async function handleGetLocation(
         const val = readLocationTextForStore(storeId);
         if (!val || NO_LOCATION_SET_PATTERN.test(val)) return null;
         if (val.includes(targetPinCode)) return val;
+        if (
+          storeId === 'zepto' &&
+          prevRawLocation &&
+          val !== prevRawLocation &&
+          !extractPinCode(val)
+        ) {
+          return val;
+        }
         return null;
       }, 4_500);
       if (updated) {
         rawLocation = updated;
+        if (
+          storeId === 'zepto' &&
+          !updated.includes(targetPinCode) &&
+          prevRawLocation &&
+          updated !== prevRawLocation &&
+          !extractPinCode(updated)
+        ) {
+          autoSwitchedLabelWithoutPin = true;
+        }
       } else {
         const fallback = readLocationTextForStore(storeId);
         if (fallback && !NO_LOCATION_SET_PATTERN.test(fallback)) {
           rawLocation = fallback;
         }
+      }
+    }
+
+    // If Flipkart's UI popover didn't open or ignored synthetic Enter, use Flipkart's own
+    // public serviceability POST endpoint so the session switches cleanly before searching.
+    if (storeId === 'flipkart' && !(rawLocation ?? '').includes(targetPinCode)) {
+      const apiOk = await applyFlipkartPinViaApi(targetPinCode);
+      if (apiOk) {
+        return {
+          text: `Delivery to ${targetPinCode}`,
+          pinCode: targetPinCode,
+          matchesTarget: true,
+        };
       }
     }
   }
@@ -1194,6 +1394,14 @@ export async function handleGetLocation(
         mismatchReason: `Amazon.in Fresh does not deliver to PIN ${detectedPin ?? targetPinCode}.`,
       };
     }
+  }
+
+  if (autoSwitchedLabelWithoutPin) {
+    return {
+      text: `${rawLocation} (switched to PIN ${targetPinCode})`,
+      pinCode: targetPinCode,
+      matchesTarget: true,
+    };
   }
 
   return {
@@ -1292,8 +1500,8 @@ export async function runZeptoInPageSearch(query: string): Promise<boolean> {
       }
       return best && bestScore > 0 ? best : null;
     },
-    500,
-    120,
+    1_600,
+    150,
   );
 
   const waitForTransition = async (
@@ -1332,7 +1540,7 @@ export async function runZeptoInPageSearch(query: string): Promise<boolean> {
     assertNotCheckoutAction(suggestionEl.textContent ?? '');
     const optionLabel = normalizeSearchQuery(suggestionEl.textContent ?? '');
     suggestionEl.click();
-    const viaOption = await waitForTransition(2_800, optionLabel);
+    const viaOption = await waitForTransition(5_000, optionLabel);
     if (viaOption) {
       await new Promise((resolve) => setTimeout(resolve, 250));
       return true;
@@ -1353,7 +1561,7 @@ export async function runZeptoInPageSearch(query: string): Promise<boolean> {
   input.dispatchEvent(new KeyboardEvent('keypress', enterInit));
   input.dispatchEvent(new KeyboardEvent('keyup', enterInit));
 
-  const viaEnter = await waitForTransition(2_500);
+  const viaEnter = await waitForTransition(4_500);
   if (!viaEnter) return false;
   await new Promise((resolve) => setTimeout(resolve, 250));
   return true;

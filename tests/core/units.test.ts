@@ -3,6 +3,7 @@ import {
   arePackSizesEquivalent,
   computeUnitPrice,
   formatPackSize,
+  formatTotalQuantity,
   normalizePackQuantity,
 } from '@/core';
 
@@ -62,5 +63,15 @@ describe('units & unit price (FR-38)', () => {
     expect(formatPackSize(2, 'pack')).toBe('2 packs');
     expect(formatPackSize(500, 'g')).toBe('500 g');
     expect(formatPackSize(undefined, 'g')).toBeNull();
+  });
+
+  it('formats total delivered quantities across multiples and upgrades g/ml to kg/L', () => {
+    expect(formatTotalQuantity(280, 'g', 3)).toBe('840 g');
+    expect(formatTotalQuantity(500, 'g', 2)).toBe('1 kg');
+    expect(formatTotalQuantity(500, 'ml', 3)).toBe('1.5 L');
+    expect(formatTotalQuantity(1, 'l', 2)).toBe('2 L');
+    expect(formatTotalQuantity(6, 'pc', 2)).toBe('12 pcs');
+    expect(formatTotalQuantity(undefined, 'g', 2)).toBeNull();
+    expect(formatTotalQuantity(500, 'g', 0)).toBeNull();
   });
 });

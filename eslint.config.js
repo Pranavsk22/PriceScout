@@ -39,6 +39,8 @@ export default tseslint.config(
       '.output/**',
       '.wxt/**',
       'dist/**',
+      'extension/**',
+      'downloads/**',
       'node_modules/**',
       'coverage/**',
       'playwright-report/**',

@@ -36,6 +36,38 @@ function extractBigBasketId(url: string, explicitId: string | null | undefined, 
   return `bigbasket-item-${idx}`;
 }
 
+/**
+ * Cleans BigBasket card titles where sibling DOM nodes sometimes concatenate without spaces,
+ * e.g. "AmulTaaza Homogenised Toned Milk4.219130 Ratings200 ml - Tetra Pak"
+ *   -> "Amul Taaza Homogenised Toned Milk"
+ */
+export function cleanBigBasketTitle(raw: string): string {
+  let cleaned = raw
+    // Separate rating digits glued straight after a letter (e.g. "Milk4.219130 Ratings")
+    .replace(/([a-zA-Z])(\d+(?:\.\d+)?[\d,]*\s*(?:ratings?|reviews?)\b)/gi, '$1 $2')
+    // Separate pack digits glued straight after "Ratings" / "Reviews" (e.g. "Ratings200 ml")
+    .replace(/\b(ratings?|reviews?)(\d)/gi, '$1 $2')
+    // Remove rating decimal + count + label (e.g. "4.2 19,130 Ratings" or "4.219130 Ratings")
+    .replace(/\s*\d+(?:\.\d+)?(?:\s*[\d,]+)?\s*(?:ratings?|reviews?)\b/gi, ' ')
+    // Also strip standalone trailing "4.2 (123)" rating suffix
+    .replace(/\s+\d\.\d\s*\(\d[\d,kKmM.]*\)\s*$/g, ' ')
+    // Split glued brand/product words (e.g. "AmulTaaza" -> "Amul Taaza", leaving "McCain" / "KitKat" intact)
+    .replace(/([a-z]{3,})([A-Z][a-z]{3,})/g, '$1 $2')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  // Drop trailing pack suffix if it got concatenated into the heading after stripping ratings.
+  cleaned = cleaned
+    .replace(
+      /\s+\d+(?:\.\d+)?\s*(?:g|gm|gms|kg|ml|l|ltr|pc|pcs|pack|dozen)\s*(?:-\s*[a-zA-Z][a-zA-Z\s]{1,24})?$/i,
+      '',
+    )
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  return cleaned || raw.replace(/\s+/g, ' ').trim();
+}
+
 function stripPromoRupees(raw: string): string {
   return raw
     .replace(/₹\s*[·|]\s*/g, '₹ ')
@@ -93,8 +125,8 @@ export function parseBigBasketCards(
 
   for (let i = 0; i < cards.length; i += 1) {
     const card = cards[i]!;
-    const title = (card.title || card.imageAlt || '').trim();
-    if (!title) continue;
+    const rawTitle = (card.title || card.imageAlt || '').trim();
+    if (!rawTitle) continue;
     const prices = inferPrices(card);
     if (!prices) continue;
 
@@ -102,7 +134,9 @@ export function parseBigBasketCards(
     const productId = extractBigBasketId(productUrl, card.productId, i);
     if (seenIds.has(productId)) continue;
 
-    const pack = parsePackFromText(card.packText) ?? parsePackFromText(title);
+    const packSourceTitle = rawTitle.replace(/\b(ratings?|reviews?)(\d)/gi, '$1 $2');
+    const pack = parsePackFromText(card.packText) ?? parsePackFromText(packSourceTitle);
+    const title = cleanBigBasketTitle(rawTitle);
     const cardText = card.cardText ?? '';
     const oos =
       Boolean(card.isOutOfStock) ||

@@ -27,7 +27,7 @@ export interface LiveZeptoAdapterOptions {
 export function createLiveZeptoAdapter(options: LiveZeptoAdapterOptions): StoreAdapter {
   const { bridge, targetAddress } = options;
   let tabId: number | undefined;
-  let spaSearchDisabled = false;
+  let spaSearchFailures = 0;
 
   async function ensureTab(url: string = STORE_CATALOG.zepto.baseUrl): Promise<number> {
     if (tabId === undefined) {
@@ -61,22 +61,24 @@ export function createLiveZeptoAdapter(options: LiveZeptoAdapterOptions): StoreA
 
     async search(item: RequestedItem): Promise<Listing[]> {
       // Zepto's search ranks more accurately with natural phrase order.
-      // Try in-page SPA search first; if Zepto ignores synthetic Enter, fall back once to
-      // direct /search navigation (which automatically wakes the hidden tab if frozen at bodyLen=0).
+      // Try in-page SPA search first so items stay inside the same hydrated tab; only switch
+      // to direct /search navigation after 2 consecutive SPA-search misses.
       const query = [item.brand, item.variant, item.name].filter(Boolean).join(' ').trim();
-      if (tabId !== undefined && !spaSearchDisabled) {
+      if (tabId !== undefined && spaSearchFailures < 2) {
         try {
-          return await bridge.sendCommand<Listing[]>(tabId, {
+          const res = await bridge.sendCommand<Listing[]>(tabId, {
             cmd: 'PS_STORE_SEARCH',
             storeId: 'zepto',
             item,
             query,
             preferInPageSearch: true,
           });
+          spaSearchFailures = 0;
+          return res;
         } catch (err) {
           const msg = err instanceof Error ? err.message : '';
           if (/SPA_SEARCH_UNAVAILABLE/i.test(msg)) {
-            spaSearchDisabled = true;
+            spaSearchFailures += 1;
           } else {
             throw err;
           }

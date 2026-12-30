@@ -120,3 +120,30 @@ export function formatPackSize(
   }
   return `${cleanSize} ${unit}`;
 }
+
+function formatRoundedNumber(value: number): string {
+  const rounded = Math.round(value * 100) / 100;
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toString();
+}
+
+/**
+ * Formats total delivered quantity across `quantity` packs (e.g. 280 g × 3 → "840 g",
+ * 500 g × 2 → "1 kg", 500 ml × 3 → "1.5 L", 6 pcs × 2 → "12 pcs").
+ */
+export function formatTotalQuantity(
+  packSize: number | undefined,
+  unit: Unit | undefined,
+  quantity: number,
+): string | null {
+  if (packSize === undefined || !unit || !Number.isFinite(quantity) || quantity <= 0) {
+    return null;
+  }
+  const total = packSize * quantity;
+  if (unit === 'g' && total >= 1000) {
+    return `${formatRoundedNumber(total / 1000)} kg`;
+  }
+  if (unit === 'ml' && total >= 1000) {
+    return `${formatRoundedNumber(total / 1000)} L`;
+  }
+  return formatPackSize(total, unit);
+}

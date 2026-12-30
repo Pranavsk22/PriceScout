@@ -58,7 +58,8 @@ export const STORE_CATALOG: Readonly<Record<StoreId, StoreMetadata>> = {
     searchUrlTemplate: 'https://www.swiggy.com/instamart/search?query={query}',
     hostPatterns: ['https://*.swiggy.com/*', 'https://*.instamart.in/*'],
     accentColor: '#EA580C',
-    phaseNote: 'Phase 4 adapter target; Swiggy MCP requires approval beyond local dev.',
+    phaseNote:
+      'Phase 4 live adapter (switch dropdown to Live). Swiggy requires signing in on swiggy.com for /instamart/search.',
   },
   bigbasket: {
     id: 'bigbasket',

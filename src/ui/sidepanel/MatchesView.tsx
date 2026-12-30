@@ -4,8 +4,10 @@ import {
   ALL_STORE_IDS,
   formatINR,
   formatPackSize,
+  formatTotalQuantity,
   getEffectiveUnitPricePaise,
   makeChoiceKey,
+  summarizeStoreQuantity,
   type MatchEvaluation,
   type RequestedItem,
   type RunState,
@@ -84,6 +86,10 @@ export function MatchesView({
       {run.items.map((item) => {
         const byStore = evaluationsByItemAndStore[item.id] ?? {};
         const reqPack = formatPackSize(item.packSize, item.unit);
+        const reqTotal =
+          item.quantity > 1
+            ? formatTotalQuantity(item.packSize, item.unit, item.quantity)
+            : null;
         const subMeta = [
           item.brand,
           item.variant,
@@ -102,6 +108,7 @@ export function MatchesView({
                 <span className="ps-tabular font-normal text-slate-500">
                   {' '}
                   · Qty {item.quantity}
+                  {reqTotal ? ` (${reqTotal} total)` : ''}
                 </span>
               </h3>
               {subMeta && <p className="mt-0.5 text-[11px] text-slate-500">{subMeta}</p>}
@@ -129,6 +136,7 @@ export function MatchesView({
                   }
 
                   const topCandidates = evals.slice(0, 3);
+                  const qtySummary = summarizeStoreQuantity(item, evals, chosenProductId);
                   const aiKey = `${item.id}::${storeId}`;
                   const aiNote = aiNotes[aiKey];
                   const showAiBtn =
@@ -136,9 +144,16 @@ export function MatchesView({
                     Boolean(onAskAiSuggestion) &&
                     topCandidates.some((e) => e.label !== 'exact');
 
+                  const qtyBannerClass =
+                    qtySummary.matchingCount === 0
+                      ? 'border-rose-200/80 bg-rose-50/70 text-rose-800'
+                      : qtySummary.hasExactPackAvailable && !qtySummary.hasShortStock
+                        ? 'border-emerald-200/80 bg-emerald-50/60 text-emerald-900'
+                        : 'border-amber-200/80 bg-amber-50/80 text-amber-950';
+
                   return (
                     <div key={storeId} className="flex flex-col gap-1.5">
-                      <div className="flex items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
                         <StoreBadge storeId={storeId} />
                         {showAiBtn && onAskAiSuggestion && (
                           <button
@@ -161,6 +176,13 @@ export function MatchesView({
                           </button>
                         )}
                       </div>
+                      {qtySummary.statusMessage && (
+                        <p
+                          className={`ps-tabular rounded-lg border px-2.5 py-1 text-[10px] font-medium ${qtyBannerClass}`}
+                        >
+                          {qtySummary.statusMessage}
+                        </p>
+                      )}
                       {aiNote && (
                         <p className="rounded-lg bg-violet-50/70 px-2.5 py-1.5 text-[10px] text-violet-900">
                           <strong>AI suggestion (names only):</strong>{' '}
@@ -173,8 +195,19 @@ export function MatchesView({
                         {topCandidates.map((ev) => {
                           const effectivePaise = getEffectiveUnitPricePaise(ev.listing);
                           const pack = formatPackSize(ev.listing.packSize, ev.listing.unit);
+                          const totalDelivered =
+                            item.quantity > 1
+                              ? formatTotalQuantity(
+                                  ev.listing.packSize,
+                                  ev.listing.unit,
+                                  item.quantity,
+                                )
+                              : null;
                           const metaParts = [
                             pack ?? 'Size unknown',
+                            totalDelivered
+                              ? `${item.quantity}× = ${totalDelivered}`
+                              : undefined,
                             ev.unitPriceLabel ?? undefined,
                             ev.listing.availability !== 'available'
                               ? ev.listing.availability.replace(/_/g, ' ')

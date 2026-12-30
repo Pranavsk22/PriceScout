@@ -5,7 +5,13 @@ import type {
   ProductChoice,
   RequestedItem,
 } from './models';
-import { arePackSizesEquivalent, computeUnitPrice, formatPackSize } from './units';
+import {
+  arePackSizesEquivalent,
+  computeUnitPrice,
+  formatPackSize,
+  formatTotalQuantity,
+  normalizePackQuantity,
+} from './units';
 
 const SYNONYMS: Readonly<Record<string, string>> = {
   dahi: 'curd',
@@ -317,4 +323,170 @@ export function rankEvaluations(evaluations: readonly MatchEvaluation[]): MatchE
         : b.listing.pricePaise;
     return priceA - priceB;
   });
+}
+
+export interface StoreQuantitySummary {
+  requestedPackLabel: string | null;
+  requestedTotalLabel: string | null;
+  hasExactPack: boolean;
+  hasExactPackAvailable: boolean;
+  /** Non-rejected available pack sizes sorted smallest → largest. */
+  availablePackLabels: string[];
+  /** Non-rejected pack sizes seen only as out of stock / unserviceable. */
+  unavailablePackLabels: string[];
+  /** Number of non-rejected candidate listings evaluated. */
+  matchingCount: number;
+  /** Active candidate (user override or top non-rejected evaluation). */
+  activeEval: MatchEvaluation | null;
+  activePackLabel: string | null;
+  activeTotalLabel: string | null;
+  isDifferentPack: boolean;
+  hasShortStock: boolean;
+  /** Human-readable status explaining whether requested quantity exists and what is available. */
+  statusMessage: string | null;
+}
+
+/**
+ * Summarizes pack-size & quantity availability for one item on one store across ALL
+ * evaluated candidates (not just the top 3 cards displayed in UI).
+ */
+export function summarizeStoreQuantity(
+  item: RequestedItem,
+  evaluations: readonly MatchEvaluation[],
+  overrideProductId?: string,
+): StoreQuantitySummary {
+  const requestedPackLabel = formatPackSize(item.packSize, item.unit);
+  const requestedTotalLabel =
+    item.quantity > 1 ? formatTotalQuantity(item.packSize, item.unit, item.quantity) : null;
+
+  const matching = evaluations.filter((ev) => ev.label !== 'rejected');
+  const activeEval =
+    (overrideProductId
+      ? evaluations.find((ev) => ev.listing.productId === overrideProductId)
+      : undefined) ??
+    matching[0] ??
+    null;
+
+  const availablePacks = new Map<string, { label: string; sortKey: number }>();
+  const unavailablePacks = new Map<string, { label: string; sortKey: number }>();
+  let hasExactPack = false;
+  let hasExactPackAvailable = false;
+
+  for (const ev of matching) {
+    const { listing } = ev;
+    const isExactPack =
+      item.packSize !== undefined &&
+      item.unit !== undefined &&
+      listing.packSize !== undefined &&
+      listing.unit !== undefined &&
+      arePackSizesEquivalent(item.packSize, item.unit, listing.packSize, listing.unit);
+
+    if (isExactPack) {
+      hasExactPack = true;
+      if (listing.availability === 'available') {
+        hasExactPackAvailable = true;
+      }
+    }
+
+    const packLabel = formatPackSize(listing.packSize, listing.unit);
+    if (!packLabel) continue;
+    const norm = normalizePackQuantity(listing.packSize, listing.unit);
+    const key = norm ? `${norm.kind}:${Math.round(norm.amount * 1000)}` : packLabel;
+    const sortKey = norm ? norm.amount : Number.MAX_SAFE_INTEGER;
+    const targetMap = listing.availability === 'available' ? availablePacks : unavailablePacks;
+    if (!targetMap.has(key)) {
+      targetMap.set(key, { label: packLabel, sortKey });
+    }
+  }
+
+  // Only list packs as unavailable if no in-stock copy of the same size exists.
+  for (const key of availablePacks.keys()) {
+    unavailablePacks.delete(key);
+  }
+
+  const sortLabels = (map: Map<string, { label: string; sortKey: number }>) =>
+    [...map.values()].sort((a, b) => a.sortKey - b.sortKey).map((v) => v.label);
+
+  const availablePackLabels = sortLabels(availablePacks);
+  const unavailablePackLabels = sortLabels(unavailablePacks);
+
+  const activePackLabel = activeEval
+    ? formatPackSize(activeEval.listing.packSize, activeEval.listing.unit)
+    : null;
+  const activeTotalLabel =
+    activeEval && item.quantity > 1
+      ? formatTotalQuantity(
+          activeEval.listing.packSize,
+          activeEval.listing.unit,
+          item.quantity,
+        )
+      : null;
+
+  const isDifferentPack = Boolean(
+    requestedPackLabel &&
+    activeEval &&
+    !(
+      activeEval.listing.packSize !== undefined &&
+      activeEval.listing.unit !== undefined &&
+      item.packSize !== undefined &&
+      item.unit !== undefined &&
+      arePackSizesEquivalent(
+        item.packSize,
+        item.unit,
+        activeEval.listing.packSize,
+        activeEval.listing.unit,
+      )
+    ),
+  );
+
+  const hasShortStock = Boolean(
+    activeEval?.listing.stockLimit !== undefined &&
+    activeEval.listing.stockLimit < item.quantity,
+  );
+
+  let statusMessage: string | null = null;
+  if (matching.length === 0) {
+    statusMessage =
+      evaluations.length > 0
+        ? `No matching product found (${evaluations.length} unrelated result${evaluations.length === 1 ? '' : 's'} rejected)`
+        : 'No matching product found';
+  } else if (requestedPackLabel) {
+    const availText =
+      availablePackLabels.length > 0
+        ? `available: ${availablePackLabels.join(', ')}`
+        : unavailablePackLabels.length > 0
+          ? `only out of stock: ${unavailablePackLabels.join(', ')}`
+          : 'pack size unknown';
+
+    if (hasExactPackAvailable) {
+      statusMessage =
+        hasShortStock && activeEval?.listing.stockLimit !== undefined
+          ? `${requestedPackLabel} available, but only ${activeEval.listing.stockLimit} left (requested ${item.quantity})`
+          : requestedTotalLabel
+            ? `${requestedPackLabel} available (${item.quantity}× = ${requestedTotalLabel})`
+            : `${requestedPackLabel} available`;
+    } else if (hasExactPack) {
+      statusMessage = `${requestedPackLabel} is out of stock — ${availText}`;
+    } else {
+      statusMessage = `${requestedPackLabel} not available — ${availText}`;
+    }
+  } else if (availablePackLabels.length > 0) {
+    statusMessage = `Available: ${availablePackLabels.join(', ')}`;
+  }
+
+  return {
+    requestedPackLabel,
+    requestedTotalLabel,
+    hasExactPack,
+    hasExactPackAvailable,
+    availablePackLabels,
+    unavailablePackLabels,
+    matchingCount: matching.length,
+    activeEval,
+    activePackLabel,
+    activeTotalLabel,
+    isDifferentPack,
+    hasShortStock,
+    statusMessage,
+  };
 }

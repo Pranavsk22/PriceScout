@@ -192,7 +192,7 @@ describe('Zepto card parser', () => {
     });
   });
 
-  it('disables failing SPA search after one SPA_SEARCH_UNAVAILABLE and navigates directly afterwards', async () => {
+  it('disables failing SPA search after two consecutive SPA_SEARCH_UNAVAILABLE misses and navigates directly afterwards', async () => {
     const calls: string[] = [];
     const bridge: LiveTabBridge = {
       async ensureStoreTab(_id, url) {
@@ -255,11 +255,24 @@ describe('Zepto card parser', () => {
       allowOtherPackSizes: false,
     });
 
+    const third = await adapter.search({
+      id: 'i3',
+      rawText: 'Brown Eggs 6 pcs',
+      name: 'Eggs',
+      variant: 'brown',
+      packSize: 6,
+      unit: 'pc',
+      quantity: 1,
+      allowOtherBrands: false,
+      allowOtherPackSizes: false,
+    });
+
     expect(first).toHaveLength(2);
     expect(second).toHaveLength(2);
-    expect(calls.filter((c) => c.startsWith('search:spa=true'))).toHaveLength(1);
+    expect(third).toHaveLength(2);
+    expect(calls.filter((c) => c.startsWith('search:spa=true'))).toHaveLength(2);
     expect(
       calls.filter((c) => c.startsWith('nav:https://www.zepto.com/search?')),
-    ).toHaveLength(2);
+    ).toHaveLength(3);
   });
 });

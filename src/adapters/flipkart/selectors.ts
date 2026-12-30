@@ -9,6 +9,7 @@
 export const FLIPKART_SELECTORS = {
   baseUrl: 'https://www.flipkart.com/grocery-supermart-store',
   locationUrl: 'https://www.flipkart.com/search?q=Tata%20Salt&marketplace=GROCERY',
+  serviceabilityUrl: 'https://2.rome.api.flipkart.com/api/3/marketplace/serviceability',
   cartUrl: 'https://www.flipkart.com/viewcart?marketplace=GROCERY',
   searchUrl: (query: string) =>
     `https://www.flipkart.com/search?q=${encodeURIComponent(query)}&marketplace=GROCERY`,
@@ -23,7 +24,7 @@ export const FLIPKART_SELECTORS = {
   actionButton: 'button, [role="button"]',
   mainRoot: '#container, main, body',
   locationButton:
-    'div.p0qM3H, button[aria-label*="pincode" i], input[placeholder*="pincode" i], header button',
+    'div.p0qM3H, .J0Wg6e, button[aria-label*="pincode" i], input[placeholder*="pincode" i], header button',
   locationInput:
     'input.gDxKQ1, input[placeholder*="pincode" i], input[placeholder*="Enter Delivery" i]',
   locationSuggestion: '[role="option"], li, button',

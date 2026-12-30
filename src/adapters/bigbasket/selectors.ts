@@ -13,7 +13,8 @@ export const BIGBASKET_SELECTORS = {
   productCard:
     'li:has(a[href*="/pd/"]), [class*="SKUDeck___StyledDiv"], [class*="ProductCardstyles__CardWrapper"], div[qa="product"], a[href*="/pd/"]',
   productBrand: '[class*="BrandName"]',
-  productTitle: 'h3, [class*="ProductName"]',
+  // BigBasket nests an inner h3.line-clamp-2 inside an outer h3 wrapper that also holds PackSelector.
+  productTitle: 'a[href*="/pd/"] h3, h3 h3, h3.line-clamp-2, [class*="ProductName"], h3',
   productImage: 'img',
   sellingPrice:
     'span[class*="hpkXHR"], [class*="Pricing___StyledLabel-"], [class*="discounts-price"], [qa="price"]',

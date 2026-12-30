@@ -29,11 +29,12 @@ export const ZEPTO_SELECTORS = {
   actionButton: 'button, [role="button"]',
   mainRoot: 'main, body',
   locationButton:
-    '[data-testid="user-address"], [data-testid*="address" i], [data-testid*="location" i], [aria-label*="address" i], [aria-label*="location" i], header button, header [role="button"], button',
+    'header button[aria-haspopup="dialog"], button[class*="location-eta__button"], [data-testid="user-address"], [data-testid*="address" i], [data-testid*="location" i], [aria-label*="address" i], [aria-label*="location" i], header button, header [role="button"], button',
   locationInput:
-    'input[placeholder*="address" i], input[placeholder*="location" i], input[placeholder*="area" i], input[placeholder*="pincode" i], input[placeholder*="pin" i], input[aria-label*="location" i]',
+    'input[placeholder*="Search a new address" i], input[placeholder*="address" i], input[placeholder*="location" i], input[placeholder*="area" i], input[placeholder*="pincode" i], input[placeholder*="pin" i], input[aria-label*="location" i]',
   locationSuggestion:
-    '[data-testid*="address-search-item" i], [role="option"], li, button, [role="button"]',
+    '[role="dialog"] .cGWaaV, [role="dialog"] .cIArQh, [role="dialog"] div[data-size="small"], [role="dialog"] span.line-clamp-2, [data-testid*="address-search-item" i], [role="option"], li, button, [role="button"]',
+  locationConfirm: 'button[aria-label="Confirm Action"], button[aria-label*="confirm" i]',
   headerRoot: 'header',
   etaBanner: '[data-testid="delivery-eta"], [aria-label*="min" i], header, main',
   cartLink: 'a[href*="/cart"], button[aria-label*="cart" i]',

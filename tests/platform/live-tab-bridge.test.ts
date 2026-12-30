@@ -10,13 +10,24 @@ describe('createChromeLiveTabBridge HIDDEN_TAB_STALL recovery', () => {
     vi.restoreAllMocks();
   });
 
-  it('wakes the stalled inactive tab once, retries PS_STORE_SEARCH, and restores the user tab', async () => {
+  it('moves a stalled inactive tab ONCE into an unfocused popup window without switching the user active tab', async () => {
     const updatedTabs: Array<{ tabId: number; active?: boolean }> = [];
+    const createdWindows: Array<{ tabId?: number; focused?: boolean; type?: string }> = [];
     let sendAttempt = 0;
 
     (globalThis as { chrome?: unknown }).chrome = {
       permissions: {
         contains: vi.fn().mockResolvedValue(true),
+      },
+      windows: {
+        create: vi
+          .fn()
+          .mockImplementation(
+            async (opts: { tabId?: number; focused?: boolean; type?: string }) => {
+              createdWindows.push(opts);
+              return { id: 99 };
+            },
+          ),
       },
       tabs: {
         get: vi.fn().mockResolvedValue({ id: 30, windowId: 1, active: false }),
@@ -29,7 +40,7 @@ describe('createChromeLiveTabBridge HIDDEN_TAB_STALL recovery', () => {
           }),
         sendMessage: vi.fn().mockImplementation(async () => {
           sendAttempt += 1;
-          if (sendAttempt === 1) {
+          if (sendAttempt === 1 || sendAttempt === 3) {
             return { ok: false, error: 'HIDDEN_TAB_STALL' };
           }
           return { ok: true, data: [{ productId: 'salt-1', title: 'Tata Salt' }] };
@@ -53,9 +64,9 @@ describe('createChromeLiveTabBridge HIDDEN_TAB_STALL recovery', () => {
     };
 
     const bridge = createChromeLiveTabBridge(tracker);
-    const result = await bridge.sendCommand<Array<{ productId: string }>>(30, {
-      cmd: 'PS_STORE_SEARCH',
-      storeId: 'zepto',
+    const req = {
+      cmd: 'PS_STORE_SEARCH' as const,
+      storeId: 'zepto' as const,
       item: {
         id: 'i1',
         rawText: 'Tata Salt 1 kg',
@@ -66,13 +77,17 @@ describe('createChromeLiveTabBridge HIDDEN_TAB_STALL recovery', () => {
         allowOtherPackSizes: false,
       },
       query: 'Tata Salt',
-    });
+    };
+    const result = await bridge.sendCommand<Array<{ productId: string }>>(30, req);
+    await bridge.sendCommand<Array<{ productId: string }>>(30, req);
 
-    expect(sendAttempt).toBe(2);
+    expect(sendAttempt).toBe(4);
     expect(result).toHaveLength(1);
-    expect(updatedTabs).toEqual([
-      { tabId: 30, active: true },
-      { tabId: 5, active: true },
+    // Must NEVER steal focus or jump tabs in the user's current window.
+    expect(updatedTabs).toEqual([]);
+    // Must only move the stalled tab ONCE into an unfocused popup window.
+    expect(createdWindows).toEqual([
+      { tabId: 30, focused: false, type: 'popup', width: 1024, height: 768 },
     ]);
   });
 });

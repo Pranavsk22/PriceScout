@@ -18,11 +18,11 @@ export const BLINKIT_SELECTORS = {
   actionButton: 'button, [role="button"]',
   mainRoot: 'main, #app, body',
   locationHeader:
-    '[class*="LocationBar__SubtitleContainer"], [class*="LocationBar__Container"], [data-test-id="location-bar"], [class*="LocationBar"]',
+    '[class*="LocationBar__Container"], [class*="LocationBar__SubtitleContainer"], [class*="LocationBar__Subtitle"], [data-test-id="location-bar"], [class*="LocationBar"]',
   locationInput:
-    'input[name="select-locality"], input[placeholder*="delivery location" i], input[placeholder*="location" i], input[placeholder*="area" i], input[placeholder*="pincode" i]',
+    'input[class*="LocationSearchBox__InputSelect"], input[name="select-locality"], input[placeholder*="search delivery location" i], input[placeholder*="delivery location" i], input[placeholder*="location" i], input[placeholder*="area" i], input[placeholder*="pincode" i]',
   locationSuggestion:
-    '[class*="LocationSearchList__LocationItem"], [class*="AddressSearch"], [role="option"], li, [role="button"], button',
+    '[class*="LocationSearchList__LocationListContainer"], [class*="LocationSearchList__LocationItem"], [class*="AddressSearch"], [role="option"], li, [role="button"], button',
   etaBanner: '[class*="Eta"], [class*="LocationBar"], header, main',
   cartUrl: 'https://blinkit.com/',
   cartBadge: '[class*="CartButton"], [data-test-id*="cart" i], header button',

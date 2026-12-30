@@ -7,6 +7,12 @@ import { parseFlipkartCards } from '@/adapters/flipkart/parser';
 import { parseInstamartCards } from '@/adapters/instamart/parser';
 import { parseZeptoCards } from '@/adapters/zepto/parser';
 import {
+  evaluateMatch,
+  parseGroceryLine,
+  rankEvaluations,
+  summarizeStoreQuantity,
+} from '@/core';
+import {
   extractCardPrices,
   handleGetLocation,
   handleSearch,
@@ -601,5 +607,211 @@ describe('store-agent live DOM extraction & auto-PIN tests (happy-dom)', () => {
       mrpPaise: 3200,
       availability: 'not_serviceable',
     });
+  });
+
+  it('inserts spaces between glued BigBasket h3 sibling nodes so Amul Taaza Milk matches instead of rejecting', () => {
+    document.body.innerHTML = `
+      <main>
+        <ul>
+          <li class="bb-card">
+            <a href="/pd/100200/amul-taaza-200/"><img alt="Amul milk" src="https://cdn.example.com/a.png" /></a>
+            <h3 class="flex flex-col">
+              <a class="h-full" href="/pd/100200/amul-taaza-200/">
+                <span class="BrandName___StyledLabel2-sc-hssfrl-0">Amul</span>
+                <h3 class="block line-clamp-2">Taaza Homogenised Toned Milk</h3>
+              </a>
+              <span class="PackSelector___StyledLabel-sc-1lmu4hv-0">200 ml - Tetra Pak</span>
+            </h3>
+            <span class="hpkXHR">₹18.00</span>
+            <button>Add</button>
+          </li>
+          <li class="bb-card">
+            <a href="/pd/100500/amul-taaza-500/"><img alt="Amul milk" src="https://cdn.example.com/b.png" /></a>
+            <h3><span>Amul</span><span>Taaza Homogenised Toned Milk</span><div><span>4.2</span><span>57075 Ratings</span></div><span>500 ml - Tetra Pak</span></h3>
+            <span class="PackSelector-abc">500 ml</span>
+            <span class="hpkXHR">₹42.00</span>
+            <button>Add</button>
+          </li>
+          <li class="bb-card">
+            <a href="/pd/100999/tata-rusk/"><img alt="Rusk" src="https://cdn.example.com/r.png" /></a>
+            <h3><span>Tata Soulfull</span><span>Butter No Maida Rusk</span><div><span>4.3</span><span>26 Ratings</span></div><span>200 g</span></h3>
+            <span class="PackSelector-abc">200 g</span>
+            <span class="hpkXHR">₹65.00</span>
+            <button>Add</button>
+          </li>
+        </ul>
+      </main>
+    `;
+
+    const listings = parseBigBasketCards(readGenericStoreCardsFromDom('bigbasket'), 5);
+    expect(listings).toHaveLength(3);
+    expect(listings[0]?.title).toBe('Amul Taaza Homogenised Toned Milk');
+    expect(listings[1]?.title).toBe('Amul Taaza Homogenised Toned Milk');
+    expect(listings[2]?.title).toBe('Tata Soulfull Butter No Maida Rusk');
+
+    const req = parseGroceryLine('Amul Taaza Toned Milk 1L')!;
+    const evals = rankEvaluations(listings.map((l) => evaluateMatch(req, l)));
+    expect(evals[0]?.label).toBe('similar');
+    expect(evals[1]?.label).toBe('similar');
+    expect(evals[2]?.label).toBe('rejected');
+
+    const summary = summarizeStoreQuantity(req, evals);
+    expect(summary.statusMessage).toBe('1 L not available — available: 200 ml, 500 ml');
+  });
+
+  it('switches Zepto from saved "Home" label to PIN 600020 via dialog div suggestion and "Confirm & Continue"', async () => {
+    document.body.innerHTML = `
+      <header>
+        <button class="flex items-center VqOIQW_location-eta__button" aria-haspopup="dialog" id="zep-loc">Home</button>
+      </header>
+      <div id="zep-dialog-root"></div>
+      <div id="zep-map-root"></div>
+    `;
+
+    let confirmed = false;
+    document.getElementById('zep-loc')!.addEventListener('click', () => {
+      document.getElementById('zep-dialog-root')!.innerHTML = `
+        <div role="dialog" aria-label="Your Location">
+          <input placeholder="Search a new address" id="zep-input" />
+          <div id="zep-suggestions"></div>
+        </div>
+      `;
+      const input = document.getElementById('zep-input') as HTMLInputElement;
+      input.addEventListener('input', () => {
+        if (input.value === '600020') {
+          document.getElementById('zep-suggestions')!.innerHTML = `
+            <div class="cGWaaV cCXoJA" id="zep-row">
+              <div class="c4ZmYS" data-size="small">Chennai</div>
+              <span class="line-clamp-2 break-all">Chennai, Tamil Nadu 600020, India</span>
+            </div>
+          `;
+          document.getElementById('zep-row')!.addEventListener('click', () => {
+            document.getElementById('zep-map-root')!.innerHTML = `
+              <div>
+                <p>Location Information</p>
+                <button aria-label="Confirm Action" id="zep-confirm">Confirm &amp; Continue</button>
+              </div>
+            `;
+            document.getElementById('zep-confirm')!.addEventListener('click', () => {
+              confirmed = true;
+              document.getElementById('zep-loc')!.textContent = 'Ward 176, Adyar';
+              document.getElementById('zep-dialog-root')!.innerHTML = '';
+              document.getElementById('zep-map-root')!.innerHTML = '';
+            });
+          });
+        }
+      });
+    });
+
+    const loc = await handleGetLocation('zepto', '600020', 'Adyar, Chennai');
+    expect(confirmed).toBe(true);
+    expect(loc).toMatchObject({ matchesTarget: true, pinCode: '600020' });
+    expect(loc.text).toContain('Ward 176, Adyar');
+  });
+
+  it('switches Blinkit from PIN 600063 to 600020 via LocationSearchList__LocationListContainer div rows', async () => {
+    document.body.innerHTML = `
+      <header>
+        <div class="LocationBar__Container-sc-x8ezho-6" id="blk-bar">
+          <div class="LocationBar__SubtitleContainer-sc-x8ezho-9">
+            <span class="LocationBar__Subtitle-sc-x8ezho-10" id="blk-sub">Delivery in 11 minutes Old Perungalathur, Tamil Nadu 600063, India</span>
+          </div>
+        </div>
+      </header>
+      <div id="blk-modal"></div>
+    `;
+
+    document.getElementById('blk-bar')!.addEventListener('click', () => {
+      document.getElementById('blk-modal')!.innerHTML = `
+        <input class="LocationSearchBox__InputSelect-sc-1k8u6a6-0" placeholder="search delivery location" id="blk-input" />
+        <div id="blk-list"></div>
+      `;
+      const input = document.getElementById('blk-input') as HTMLInputElement;
+      input.addEventListener('input', () => {
+        if (input.value === '600020') {
+          document.getElementById('blk-list')!.innerHTML = `
+            <div class="LocationSearchList__LocationListContainer-sc-93rfr7-0" id="blk-row">
+              <div class="LocationSearchList__LocationLabel-sc-93rfr7-2">Chennai</div>
+              <div class="LocationSearchList__LocationDetails-sc-93rfr7-3">Tamil Nadu 600020, India</div>
+            </div>
+          `;
+          document.getElementById('blk-row')!.addEventListener('click', () => {
+            document.getElementById('blk-sub')!.textContent =
+              'Delivery in 9 minutes Chennai, Tamil Nadu 600020, India';
+            document.getElementById('blk-modal')!.innerHTML = '';
+          });
+        }
+      });
+    });
+
+    const loc = await handleGetLocation('blinkit', '600020', 'Adyar, Chennai');
+    expect(loc).toMatchObject({ matchesTarget: true, pinCode: '600020' });
+    expect(loc.text).toContain('600020');
+  });
+
+  it('clears pre-filled Flipkart PIN 600063 in input.gDxKQ1 and submits <form> to switch to 600020', async () => {
+    document.body.innerHTML = `
+      <div id="container">
+        <div class="J0Wg6e"><div class="p0qM3H" id="fk-pin">Delivery to 600063</div></div>
+        <div id="fk-popover"></div>
+      </div>
+    `;
+
+    let submittedPin = '';
+    document.getElementById('fk-pin')!.addEventListener('click', () => {
+      document.getElementById('fk-popover')!.innerHTML = `
+        <form id="fk-form">
+          <input class="gDxKQ1" placeholder="Enter pincode" value="600063" />
+          <button type="button">Current Location</button>
+        </form>
+      `;
+      const form = document.getElementById('fk-form') as HTMLFormElement;
+      const input = form.querySelector('input.gDxKQ1') as HTMLInputElement;
+      form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        submittedPin = input.value;
+        document.getElementById('fk-pin')!.textContent = `Delivery to ${submittedPin}`;
+        document.getElementById('fk-popover')!.innerHTML = '';
+      });
+    });
+
+    const loc = await handleGetLocation('flipkart', '600020', 'Adyar, Chennai');
+    expect(submittedPin).toBe('600020');
+    expect(loc).toMatchObject({ matchesTarget: true, pinCode: '600020' });
+  });
+
+  it('falls back to Flipkart public serviceability POST when popover does not update Delivery to <PIN>', async () => {
+    document.body.innerHTML = `
+      <div id="container">
+        <div class="J0Wg6e"><div class="p0qM3H" id="fk-pin">Delivery to 600063</div></div>
+      </div>
+    `;
+    const originalFetch = globalThis.fetch;
+    let calledUrl = '';
+    let calledBody = '';
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      calledUrl = String(input);
+      calledBody = String(init?.body ?? '');
+      return {
+        ok: true,
+        json: async () => ({
+          STATUS_CODE: 200,
+          RESPONSE: { pincode: '600020', serviceability: true },
+        }),
+      } as Response;
+    }) as typeof fetch;
+
+    try {
+      const loc = await handleGetLocation('flipkart', '600020', 'Adyar, Chennai');
+      expect(calledUrl).toContain('/api/3/marketplace/serviceability');
+      expect(calledBody).toContain('"600020"');
+      expect(loc).toMatchObject({
+        text: 'Delivery to 600020',
+        pinCode: '600020',
+        matchesTarget: true,
+      });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 });
