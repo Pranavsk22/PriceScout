@@ -148,6 +148,10 @@ export interface RequestedItem {
   variant?: string;
   packSize?: number;
   unit?: Unit;
+  /** Optional pack format (e.g. "Pouch", "Tetra Pack", "Spray", "Cream", "Roll-On"). */
+  packFormat?: string;
+  /** True once the user explicitly selected an unambiguous product option while drafting. */
+  clarified?: boolean;
   quantity: number;
   allowOtherBrands: boolean;
   allowOtherPackSizes: boolean;

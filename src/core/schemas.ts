@@ -56,6 +56,8 @@ export const requestedItemSchema = z.object({
   variant: z.string().max(80).optional(),
   packSize: z.number().positive().optional(),
   unit: unitSchema.optional(),
+  packFormat: z.string().max(40).optional(),
+  clarified: z.boolean().optional(),
   quantity: z.number().int().min(1).max(99),
   allowOtherBrands: z.boolean(),
   allowOtherPackSizes: z.boolean(),
@@ -241,6 +243,11 @@ export const extensionMessageSchema = z.discriminatedUnion('type', [
   }),
   z.object({
     type: z.literal('CLEAR_ALL_DATA'),
+  }),
+  z.object({
+    type: z.literal('CHECK_ITEM_OPTIONS'),
+    item: requestedItemSchema,
+    address: addressSchema,
   }),
 ]);
 

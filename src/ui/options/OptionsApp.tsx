@@ -17,6 +17,7 @@ import { sendExtensionMessage } from '@/platform/messaging';
 import {
   hasStoreHostPermission,
   removeStoreHostPermission,
+  requestMultipleStorePermissions,
   requestStoreHostPermission,
 } from '@/platform/permissions';
 import {
@@ -44,6 +45,7 @@ export function OptionsApp() {
 
   const [editingAddress, setEditingAddress] = useState<Address | null | undefined>(undefined);
   const [pendingEnableStore, setPendingEnableStore] = useState<StoreId | null>(null);
+  const [enablingAll, setEnablingAll] = useState(false);
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
@@ -132,6 +134,41 @@ export function OptionsApp() {
       },
     };
     await updateSettings(next, `${STORE_CATALOG[storeId].displayName} enabled.`);
+  };
+
+  const handleEnableAllStores = async (): Promise<void> => {
+    setEnablingAll(true);
+    try {
+      const granted = await requestMultipleStorePermissions(ALL_STORE_IDS);
+      if (!granted) {
+        flash('Permission was declined. You can try again anytime.');
+        return;
+      }
+      const now = Date.now();
+      const nextStores = { ...settings.stores };
+      const nextPerms: Partial<Record<StoreId, boolean>> = {};
+      for (const id of ALL_STORE_IDS) {
+        nextStores[id] = {
+          ...nextStores[id],
+          enabled: true,
+          mode: 'live',
+          riskAcceptedAt: now,
+        };
+        nextPerms[id] = true;
+      }
+      setPermissionsMap(nextPerms);
+      await updateSettings(
+        {
+          ...settings,
+          simulationMode: false,
+          onboardingCompleted: true,
+          stores: nextStores,
+        },
+        'All 6 grocery apps enabled in one click.',
+      );
+    } finally {
+      setEnablingAll(false);
+    }
   };
 
   const handleSaveAddress = async (addr: Address): Promise<void> => {
@@ -227,11 +264,24 @@ export function OptionsApp() {
 
         {/* Stores (FR-20, FR-21) */}
         <section className="ps-surface rounded-2xl p-5">
-          <h2 className="text-sm font-semibold text-slate-900">Stores</h2>
-          <p className="mt-1 text-xs text-slate-600">
-            Each store is opt-in. Enabling a live store asks for permission to that store’s
-            domain only and requires acknowledging account/terms risk (SRS §3.1).
-          </p>
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900">Grocery Apps</h2>
+              <p className="mt-1 text-xs text-slate-600">
+                Save time by turning on all apps in one click — your browser asks permission
+                once. Your saved setup, addresses, and lists stay saved in this browser;
+                refreshing or clearing website cache/cookies will not erase them.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={enablingAll}
+              onClick={() => void handleEnableAllStores()}
+              className="ps-press shrink-0 rounded-xl bg-emerald-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+            >
+              {enablingAll ? 'Enabling…' : 'Enable all apps (1 click)'}
+            </button>
+          </div>
           <ul className="mt-4 divide-y divide-slate-100">
             {ALL_STORE_IDS.map((storeId) => {
               const meta = STORE_CATALOG[storeId];

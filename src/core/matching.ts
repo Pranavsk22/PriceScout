@@ -94,6 +94,9 @@ export function makeChoiceKey(item: RequestedItem): string {
     normalizeText(item.name),
     item.packSize !== undefined && item.unit ? `${item.packSize}${item.unit}` : '',
   ];
+  if (item.packFormat) {
+    parts.push(normalizeText(item.packFormat));
+  }
   return parts.join('|');
 }
 
@@ -231,8 +234,30 @@ export function evaluateMatch(
     reasons.push(`Stock limit is ${listing.stockLimit} (requested ${item.quantity})`);
   }
 
+  // Pack format check (only when the user explicitly chose Pouch vs Tetra Pack, etc.).
+  let hasFormatMismatch = false;
+  if (item.packFormat) {
+    const reqFmt = normalizeText(item.packFormat);
+    const titleLower = listing.title.toLowerCase();
+    const isTetraListing =
+      /\b(tetra\s*pak|tetra\s*pack|tetra|homogenis|homogeniz|carton|uht)\b/.test(titleLower);
+    if (reqFmt === 'tetra pack' && !isTetraListing) {
+      hasFormatMismatch = true;
+      reasons.push('Different format (requested Tetra Pack)');
+    } else if (reqFmt === 'pouch' && isTetraListing) {
+      hasFormatMismatch = true;
+      reasons.push('Different format: Tetra Pack (requested Pouch)');
+    }
+  }
+
   let label: MatchLabel;
-  if (nameRatio < 1 || hasBrandMismatch || hasVariantMismatch || hasPackMismatch) {
+  if (
+    nameRatio < 1 ||
+    hasBrandMismatch ||
+    hasVariantMismatch ||
+    hasPackMismatch ||
+    hasFormatMismatch
+  ) {
     label = nameRatio < 0.65 && (hasBrandMismatch || hasPackMismatch) ? 'rejected' : 'similar';
   } else {
     label = 'exact';
@@ -284,10 +309,12 @@ export function isMatchAcceptableForPlan(
   const hasBrandReason = evaluation.reasons.some((r) => r.startsWith('Different brand:'));
   const hasPackReason = evaluation.reasons.some((r) => r.startsWith('Different pack size:'));
   const hasVariantReason = evaluation.reasons.some((r) => r.startsWith('Different variant:'));
+  const hasFormatReason = evaluation.reasons.some((r) => r.startsWith('Different format'));
 
   if (hasBrandReason && !item.allowOtherBrands) return false;
   if (hasPackReason && !item.allowOtherPackSizes) return false;
   if (hasVariantReason) return false;
+  if (hasFormatReason) return false;
 
   return true;
 }

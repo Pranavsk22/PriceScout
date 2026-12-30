@@ -1,4 +1,4 @@
-import { CheckCircle2, MapPin, Settings, ShieldAlert, Sparkles, Store, X } from 'lucide-react';
+import { CheckCircle2, MapPin, ShieldCheck, Sparkles, Store, X } from 'lucide-react';
 import { useState } from 'react';
 import {
   ALL_STORE_IDS,
@@ -11,275 +11,241 @@ import {
 interface OnboardingGuideProps {
   settings: AppSettings;
   addresses: Address[];
-  itemCount: number;
   onAddAddress: () => void;
-  onSetSimulationMode: (sim: boolean) => void;
-  onToggleStore: (storeId: StoreId, enable: boolean) => Promise<void>;
-  onOpenOptions: () => void;
+  onBatchSetupStores: (storeIds: StoreId[], useSampleMode: boolean) => Promise<boolean>;
   onDismiss: () => void;
-  onCompare: () => void;
+  isFirstTime?: boolean;
 }
 
-const STORE_HINTS: Readonly<Record<StoreId, string>> = {
-  zepto: 'Verified live',
-  blinkit: 'Verified live',
-  bigbasket: 'Live (beta)',
-  instamart: 'Needs login',
-  amazon: 'PIN-dependent',
-  flipkart: 'PIN-dependent',
+const STORE_FRIENDLY_NOTES: Readonly<Record<StoreId, string>> = {
+  zepto: 'Works automatically',
+  blinkit: 'Works automatically',
+  bigbasket: 'Works automatically',
+  instamart: 'Sign in on Swiggy once to see prices',
+  amazon: 'Delivery depends on your PIN code',
+  flipkart: 'Delivery depends on your PIN code',
 };
 
 export function OnboardingGuide({
   settings,
   addresses,
-  itemCount,
   onAddAddress,
-  onSetSimulationMode,
-  onToggleStore,
-  onOpenOptions,
+  onBatchSetupStores,
   onDismiss,
-  onCompare,
+  isFirstTime = false,
 }: OnboardingGuideProps) {
-  const [confirmStore, setConfirmStore] = useState<StoreId | null>(null);
-  const [busyStore, setBusyStore] = useState<StoreId | null>(null);
+  // All 6 grocery apps start pre-checked so a non-tech-savvy user only clicks once.
+  const [selectedStores, setSelectedStores] = useState<StoreId[]>(() => {
+    if (!isFirstTime) {
+      const existing = ALL_STORE_IDS.filter((id) => settings.stores[id].enabled);
+      if (existing.length > 0) return existing;
+    }
+    return [...ALL_STORE_IDS];
+  });
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
 
   const hasAddress = addresses.length > 0;
-  const enabledStores = ALL_STORE_IDS.filter((id) => settings.stores[id].enabled);
-  const hasStores = enabledStores.length > 0;
-  const hasItems = itemCount > 0;
-  const doneCount = Number(hasAddress) + Number(hasStores) + Number(hasItems);
+  const primaryAddress = addresses[0] ?? null;
 
-  const handleChipClick = async (storeId: StoreId): Promise<void> => {
-    const st = settings.stores[storeId];
-    const isCurrentlyActive = settings.simulationMode
-      ? st.enabled
-      : st.enabled && st.mode === 'live';
-    if (isCurrentlyActive) {
-      setBusyStore(storeId);
-      try {
-        await onToggleStore(storeId, false);
-      } finally {
-        setBusyStore(null);
-      }
+  const toggleStore = (storeId: StoreId): void => {
+    setSelectedStores((prev) =>
+      prev.includes(storeId) ? prev.filter((id) => id !== storeId) : [...prev, storeId],
+    );
+  };
+
+  const handleEnableSelected = async (): Promise<void> => {
+    if (selectedStores.length === 0) {
+      setNotice('Please tick at least one grocery app to continue.');
       return;
     }
-    // Always show the SRS §3.1 risk notice before enabling a store in Live mode.
-    if (!settings.simulationMode) {
-      setConfirmStore(storeId);
-      return;
-    }
-    setBusyStore(storeId);
+    setNotice(null);
+    setBusy(true);
     try {
-      await onToggleStore(storeId, true);
+      const ok = await onBatchSetupStores(selectedStores, false);
+      if (!ok) {
+        setNotice(
+          'No problem — permission was not granted yet. Tap the green button again when ready, or try sample prices first.',
+        );
+      }
     } finally {
-      setBusyStore(null);
+      setBusy(false);
     }
   };
 
-  const confirmEnable = async (): Promise<void> => {
-    if (!confirmStore) return;
-    const target = confirmStore;
-    setConfirmStore(null);
-    setBusyStore(target);
+  const handleUseSample = async (): Promise<void> => {
+    setNotice(null);
+    setBusy(true);
     try {
-      await onToggleStore(target, true);
+      await onBatchSetupStores(
+        selectedStores.length > 0 ? selectedStores : ['zepto', 'blinkit', 'instamart'],
+        true,
+      );
     } finally {
-      setBusyStore(null);
+      setBusy(false);
     }
   };
 
   return (
     <section
-      aria-label="Quick setup guide"
-      className="ps-view-enter ps-surface-featured mb-4 rounded-2xl p-4"
+      aria-label="Welcome setup"
+      className="ps-view-enter ps-surface-featured mb-4 rounded-2xl p-4 sm:p-5"
     >
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="flex items-start gap-2.5">
-          <span className="mt-0.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-emerald-700 text-white shadow-xs">
-            <Sparkles className="h-4 w-4" aria-hidden="true" />
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex items-start gap-3">
+          <span className="mt-0.5 inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-emerald-700 text-white shadow-xs">
+            <Sparkles className="h-5 w-5" aria-hidden="true" />
           </span>
           <div>
-            <h2 className="ps-heading text-sm font-bold text-slate-900">
-              Quick setup guide{' '}
-              <span className="ps-tabular ml-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-900">
-                {doneCount}/3 ready
-              </span>
+            <h2 className="ps-heading text-base font-bold text-slate-900">
+              Welcome to PriceScout — one-time setup
             </h2>
-            <p className="mt-0.5 text-[11px] text-slate-600">
-              Follow these 3 quick steps — no digging through settings needed.
+            <p className="mt-0.5 text-[13px] leading-snug text-slate-600">
+              Finish these two quick steps once. Your choices stay saved even if you refresh or
+              clear website cache.
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={onOpenOptions}
-            className="ps-press inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
-          >
-            <Settings className="h-3 w-3" aria-hidden="true" />
-            All settings
-          </button>
+        {!isFirstTime && (
           <button
             type="button"
             onClick={onDismiss}
-            aria-label="Hide setup guide"
-            title="Hide setup guide"
-            className="ps-press rounded-lg p-1 text-slate-500 hover:bg-white hover:text-slate-900"
+            aria-label="Close setup guide"
+            title="Close setup guide"
+            className="ps-press rounded-lg p-1.5 text-slate-500 hover:bg-white hover:text-slate-900"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
-        </div>
+        )}
       </div>
 
-      <div className="mt-3 grid grid-cols-1 gap-2.5 md:grid-cols-3">
-        {/* Step 1: Location */}
-        <div className="rounded-xl border border-slate-200/80 bg-white/90 p-3">
-          <div className="flex items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-900">
+      <div className="mt-4 grid grid-cols-1 gap-3.5 md:grid-cols-2">
+        {/* Step 1: Delivery location */}
+        <div className="flex flex-col justify-between rounded-2xl border border-slate-200/80 bg-white/95 p-4">
+          <div>
+            <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
               {hasAddress ? (
-                <CheckCircle2 className="h-4 w-4 text-emerald-600" aria-hidden="true" />
+                <CheckCircle2
+                  className="h-5 w-5 shrink-0 text-emerald-600"
+                  aria-hidden="true"
+                />
               ) : (
-                <MapPin className="h-4 w-4 text-emerald-700" aria-hidden="true" />
+                <MapPin className="h-5 w-5 shrink-0 text-emerald-700" aria-hidden="true" />
               )}
-              1. Delivery area
-            </span>
+              Step 1: Where should groceries arrive?
+            </div>
+
+            {primaryAddress ? (
+              <div className="mt-3 rounded-xl border border-emerald-200 bg-emerald-50/70 p-3">
+                <p className="text-[13px] font-semibold text-emerald-950">
+                  {primaryAddress.label} · PIN {primaryAddress.pinCode}
+                </p>
+                <p className="mt-0.5 line-clamp-2 text-xs text-emerald-900/80">
+                  {primaryAddress.text}
+                </p>
+              </div>
+            ) : (
+              <p className="mt-2 text-[13px] leading-relaxed text-slate-600">
+                Enter your area, street, or 6-digit PIN code once. PriceScout automatically
+                uses it when checking prices everywhere.
+              </p>
+            )}
           </div>
-          <p className="mt-1 text-[11px] text-slate-600">
-            {hasAddress
-              ? `Saved ${addresses.length} location${addresses.length === 1 ? '' : 's'} (latest: ${addresses[0]!.label} · ${addresses[0]!.pinCode}).`
-              : 'Pick your area/street & PIN once — PriceScout applies it across stores.'}
-          </p>
+
           <button
             type="button"
             onClick={onAddAddress}
-            className="ps-press mt-2.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-900 hover:bg-emerald-100"
+            className={`ps-press mt-4 w-full rounded-xl px-4 py-2.5 text-[13px] font-semibold ${
+              hasAddress
+                ? 'border border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100'
+                : 'bg-emerald-700 text-white shadow-xs hover:bg-emerald-800'
+            }`}
           >
-            {hasAddress ? '+ Add another location' : 'Add location'}
+            {hasAddress ? 'Change or add another area' : 'Choose my area & PIN code'}
           </button>
         </div>
 
-        {/* Step 2: Mode & Stores */}
-        <div className="rounded-xl border border-slate-200/80 bg-white/90 p-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-900">
-              {hasStores ? (
-                <CheckCircle2 className="h-4 w-4 text-emerald-600" aria-hidden="true" />
-              ) : (
-                <Store className="h-4 w-4 text-emerald-700" aria-hidden="true" />
-              )}
-              2. Pick stores
-            </span>
-            <div className="inline-flex rounded-lg bg-slate-100 p-0.5 text-[10px] font-semibold">
-              <button
-                type="button"
-                onClick={() => onSetSimulationMode(false)}
-                className={`rounded-md px-2 py-0.5 ${
-                  !settings.simulationMode
-                    ? 'bg-emerald-700 text-white shadow-2xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                Live
-              </button>
-              <button
-                type="button"
-                onClick={() => onSetSimulationMode(true)}
-                className={`rounded-md px-2 py-0.5 ${
-                  settings.simulationMode
-                    ? 'bg-sky-700 text-white shadow-2xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                Sample
-              </button>
+        {/* Step 2: One-click grocery apps */}
+        <div className="flex flex-col justify-between rounded-2xl border border-slate-200/80 bg-white/95 p-4">
+          <div>
+            <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
+              <Store className="h-5 w-5 shrink-0 text-emerald-700" aria-hidden="true" />
+              Step 2: Which grocery apps should we check?
+            </div>
+            <p className="mt-1 text-xs text-slate-600">
+              All apps are already ticked to save you time. Untick any you don’t use.
+            </p>
+
+            <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {ALL_STORE_IDS.map((storeId) => {
+                const checked = selectedStores.includes(storeId);
+                return (
+                  <label
+                    key={storeId}
+                    className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-2.5 transition-colors ${
+                      checked
+                        ? 'border-emerald-500 bg-emerald-50/70'
+                        : 'border-slate-200 bg-slate-50/60 hover:bg-slate-50'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => toggleStore(storeId)}
+                      className="mt-0.5 h-4 w-4 shrink-0 rounded accent-emerald-700"
+                    />
+                    <span className="min-w-0 leading-tight">
+                      <span className="block text-[13px] font-semibold text-slate-900">
+                        {STORE_CATALOG[storeId].displayName}
+                      </span>
+                      <span className="mt-0.5 block text-[11px] text-slate-600">
+                        {STORE_FRIENDLY_NOTES[storeId]}
+                      </span>
+                    </span>
+                  </label>
+                );
+              })}
             </div>
           </div>
 
-          <div className="mt-2 flex flex-wrap gap-1.5">
-            {ALL_STORE_IDS.map((storeId) => {
-              const st = settings.stores[storeId];
-              const isLiveOn = !settings.simulationMode && st.enabled && st.mode === 'live';
-              const active = settings.simulationMode ? st.enabled : isLiveOn;
-              return (
-                <button
-                  key={storeId}
-                  type="button"
-                  disabled={busyStore === storeId}
-                  onClick={() => void handleChipClick(storeId)}
-                  title={STORE_HINTS[storeId]}
-                  className={`ps-press rounded-full border px-2.5 py-1 text-[10.5px] font-medium whitespace-nowrap disabled:opacity-50 ${
-                    active
-                      ? 'border-emerald-600 bg-emerald-50 text-emerald-900'
-                      : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
-                  }`}
-                >
-                  {STORE_CATALOG[storeId].displayName}
-                  {!settings.simulationMode && storeId === 'instamart' && (
-                    <span className="ml-1 text-[9.5px] text-amber-800">· login</span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
+          <div className="mt-4">
+            <p className="mb-2.5 flex items-start gap-1.5 text-[11.5px] leading-snug text-slate-600">
+              <ShieldCheck
+                className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700"
+                aria-hidden="true"
+              />
+              Your browser will ask permission <strong>once</strong> for the ticked apps.
+              PriceScout only reads prices — it never reads passwords or pays for anything.
+            </p>
 
-          {confirmStore && (
-            <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 p-2 text-[10.5px] text-amber-950">
-              <p className="flex items-start gap-1.5 font-medium">
-                <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                Enable {STORE_CATALOG[confirmStore].displayName}? Automated reading may affect
-                your account under store ToS. PriceScout never reads passwords/cookies or
-                clicks checkout.
+            {notice && (
+              <p
+                role="status"
+                className="mb-2.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-950"
+              >
+                {notice}
               </p>
-              <div className="mt-1.5 flex gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => void confirmEnable()}
-                  className="rounded-md bg-emerald-700 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-emerald-800"
-                >
-                  Allow &amp; enable
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmStore(null)}
-                  className="rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-700"
-                >
-                  Cancel
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* Step 3: Build Smart List & Compare */}
-        <div className="rounded-xl border border-slate-200/80 bg-white/90 p-3">
-          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-900">
-            {hasItems ? (
-              <CheckCircle2 className="h-4 w-4 text-emerald-600" aria-hidden="true" />
-            ) : (
-              <Sparkles className="h-4 w-4 text-emerald-700" aria-hidden="true" />
             )}
-            3. Smart list &amp; compare
-          </span>
-          <p className="mt-1 text-[11px] text-slate-600">
-            Type e.g. <strong>HAT</strong> in the smart box for instant Hatsun suggestions, or
-            pick frequent items below. {itemCount} item{itemCount === 1 ? '' : 's'} ready.
-          </p>
-          <div className="mt-2.5 flex flex-wrap gap-1.5">
+
             <button
               type="button"
-              onClick={onCompare}
-              disabled={!hasAddress || !hasStores || !hasItems}
-              className="ps-press rounded-lg bg-emerald-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-800 disabled:bg-slate-200 disabled:text-slate-500"
+              disabled={busy || selectedStores.length === 0}
+              onClick={() => void handleEnableSelected()}
+              className="ps-press w-full rounded-xl bg-emerald-700 px-4 py-3 text-sm font-bold text-white shadow-sm shadow-emerald-900/15 hover:bg-emerald-800 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600"
             >
-              Compare now
+              {busy
+                ? 'Saving your setup…'
+                : `Save & Enable Selected Apps (${selectedStores.length})`}
             </button>
+
             <button
               type="button"
-              onClick={onDismiss}
-              className="ps-press rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
+              disabled={busy}
+              onClick={() => void handleUseSample()}
+              className="mt-2 w-full rounded-lg py-1.5 text-center text-xs font-medium text-slate-600 underline decoration-slate-300 underline-offset-2 hover:text-slate-900"
             >
-              Got it
+              Try with sample prices first (no store access needed)
             </button>
           </div>
         </div>

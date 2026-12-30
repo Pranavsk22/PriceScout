@@ -1,3 +1,4 @@
+import { normalizeInputTypos } from './disambiguation';
 import type { RequestedItem, Unit } from './models';
 
 const UNIT_ALIASES: Readonly<Record<string, Unit>> = {
@@ -87,6 +88,9 @@ const KNOWN_BRANDS: readonly string[] = [
   'Dettol',
   'Lizol',
   'Harpic',
+  'Odomos',
+  'Goodknight',
+  'All Out',
   'Colgate',
   'Sensodyne',
   'Pepsi',
@@ -191,7 +195,7 @@ export function parseGroceryLine(rawLine: string, index = 0): RequestedItem | nu
     return null;
   }
 
-  let working = cleaned;
+  let working = normalizeInputTypos(cleaned);
   let quantity = 1;
 
   // Quantity markers: "x 2", "×2", "qty 3", "qty: 3", "(3)"

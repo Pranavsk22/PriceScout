@@ -3,6 +3,7 @@ export * from './money';
 export * from './units';
 export * from './parser';
 export * from './catalog';
+export * from './disambiguation';
 export * from './frequency';
 export * from './matching';
 export * from './pricing';

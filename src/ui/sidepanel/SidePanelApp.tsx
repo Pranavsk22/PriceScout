@@ -32,9 +32,10 @@ import { suggestBestProductMatchWithAi } from '@/platform/ai-matcher';
 import {
   sendExtensionMessage,
   subscribeRunStateUpdates,
+  type CheckItemOptionsResponse,
   type VerifyCartResponse,
 } from '@/platform/messaging';
-import { removeStoreHostPermission, requestStoreHostPermission } from '@/platform/permissions';
+import { getGrantedStoreIds, requestMultipleStorePermissions } from '@/platform/permissions';
 import {
   addRunHistoryEntry,
   getAddresses,
@@ -53,7 +54,7 @@ import { AddressPickerModal } from '../components/AddressPickerModal';
 import { OnboardingGuide } from '../components/OnboardingGuide';
 import { SegmentedTabs } from '../components/SegmentedTabs';
 import { runOptimiserInWorker } from '../workers/optimiserClient';
-import { ListView } from './ListView';
+import { ListView, type LiveOptionsState } from './ListView';
 import { MatchesView } from './MatchesView';
 import { MatrixView } from './MatrixView';
 import { ProgressView } from './ProgressView';
@@ -96,6 +97,10 @@ export function SidePanelApp({ layout = 'sidepanel' }: SidePanelAppProps) {
     string | null
   >(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [missingPermStores, setMissingPermStores] = useState<StoreId[]>([]);
+  const [liveOptionsByItemId, setLiveOptionsByItemId] = useState<
+    Record<string, LiveOptionsState>
+  >({});
   const lastRecordedHistoryRunId = useRef<string | null>(null);
 
   const reloadLocalData = useCallback(async () => {
@@ -117,6 +122,20 @@ export function SidePanelApp({ layout = 'sidepanel' }: SidePanelAppProps) {
         ? prev
         : (loadedAddresses[0]?.id ?? null),
     );
+    // Reconcile actual Chrome permissions gently without ever erasing saved preferences.
+    if (loadedSettings.onboardingCompleted && !loadedSettings.simulationMode) {
+      const granted = await getGrantedStoreIds().catch(() => [...ALL_STORE_IDS]);
+      const grantedSet = new Set(granted);
+      const missing = ALL_STORE_IDS.filter(
+        (id) =>
+          loadedSettings.stores[id].enabled &&
+          loadedSettings.stores[id].mode === 'live' &&
+          !grantedSet.has(id),
+      );
+      setMissingPermStores(missing);
+    } else {
+      setMissingPermStores([]);
+    }
   }, []);
 
   useEffect(() => {
@@ -309,54 +328,79 @@ export function SidePanelApp({ layout = 'sidepanel' }: SidePanelAppProps) {
     setEditingAddress(undefined);
   };
 
-  const handleSetSimulationMode = async (simulationMode: boolean): Promise<void> => {
-    const next: AppSettings = { ...settings, simulationMode };
-    setSettings(next);
-    await saveSettings(next);
-  };
-
-  const handleGuideToggleStore = async (storeId: StoreId, enable: boolean): Promise<void> => {
+  const handleBatchSetupStores = async (
+    storeIds: StoreId[],
+    useSampleMode: boolean,
+  ): Promise<boolean> => {
     setErrorBanner(null);
-    if (!enable) {
-      if (!settings.simulationMode) {
-        await removeStoreHostPermission(storeId).catch(() => undefined);
+    if (!useSampleMode) {
+      const granted = await requestMultipleStorePermissions(storeIds);
+      if (!granted) {
+        return false;
       }
-      const next: AppSettings = {
-        ...settings,
-        stores: {
-          ...settings.stores,
-          [storeId]: { ...settings.stores[storeId], enabled: false },
-        },
-      };
-      setSettings(next);
-      await saveSettings(next);
-      return;
     }
 
-    if (!settings.simulationMode) {
-      const granted = await requestStoreHostPermission(storeId);
-      if (!granted) {
-        setErrorBanner(
-          `Permission for ${STORE_CATALOG[storeId].displayName} was declined. Store stays off.`,
-        );
-        return;
-      }
+    const now = Date.now();
+    const chosenSet = new Set(storeIds);
+    const nextStores = { ...settings.stores };
+    for (const id of ALL_STORE_IDS) {
+      const enabled = chosenSet.has(id);
+      nextStores[id] = {
+        ...nextStores[id],
+        enabled,
+        mode: useSampleMode ? 'simulated' : enabled ? 'live' : 'link_only',
+        riskAcceptedAt: enabled && !useSampleMode ? now : nextStores[id].riskAcceptedAt,
+      };
     }
 
     const next: AppSettings = {
       ...settings,
-      stores: {
-        ...settings.stores,
-        [storeId]: {
-          ...settings.stores[storeId],
-          enabled: true,
-          riskAcceptedAt: Date.now(),
-          mode: settings.simulationMode ? 'simulated' : 'live',
-        },
-      },
+      simulationMode: useSampleMode,
+      onboardingCompleted: true,
+      stores: nextStores,
     };
     setSettings(next);
+    setMissingPermStores([]);
+    setGuideOpenOverride(false);
     await saveSettings(next);
+    return true;
+  };
+
+  const handleCheckLiveOptions = async (item: RequestedItem): Promise<void> => {
+    const address = addresses.find((a) => a.id === selectedAddressId);
+    if (!address) {
+      setEditingAddress(null);
+      return;
+    }
+    setLiveOptionsByItemId((prev) => ({
+      ...prev,
+      [item.id]: { loading: true, options: [] },
+    }));
+    const res = await sendExtensionMessage<CheckItemOptionsResponse>({
+      type: 'CHECK_ITEM_OPTIONS',
+      item,
+      address,
+    });
+    if (!res.ok || !res.data) {
+      setLiveOptionsByItemId((prev) => ({
+        ...prev,
+        [item.id]: {
+          loading: false,
+          options: [],
+          error: res.error ?? 'Could not check live options right now.',
+        },
+      }));
+      return;
+    }
+    setLiveOptionsByItemId((prev) => ({
+      ...prev,
+      [item.id]: {
+        loading: false,
+        storeId: res.data!.storeId,
+        options: res.data!.options,
+        note: res.data!.note,
+      },
+    }));
   };
 
   const handleDismissGuide = async (): Promise<void> => {
@@ -573,6 +617,8 @@ export function SidePanelApp({ layout = 'sidepanel' }: SidePanelAppProps) {
       onChangeItems={setItems}
       purchasePatterns={purchasePatterns}
       onSetItemCadence={(item, days) => void handleSetItemCadence(item, days)}
+      liveOptionsByItemId={liveOptionsByItemId}
+      onCheckLiveOptions={(item) => void handleCheckLiveOptions(item)}
       savedLists={savedLists}
       onSaveList={(name) => void handleSaveList(name)}
       onLoadList={handleLoadList}
@@ -694,17 +740,36 @@ export function SidePanelApp({ layout = 'sidepanel' }: SidePanelAppProps) {
           </div>
         )}
 
+        {!showGuide && missingPermStores.length > 0 && (
+          <div
+            role="status"
+            className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-950"
+          >
+            <span>
+              Your browser needs one quick permission refresh for{' '}
+              <strong>
+                {missingPermStores.map((id) => STORE_CATALOG[id].displayName).join(', ')}
+              </strong>
+              . Your list and saved areas are safe.
+            </span>
+            <button
+              type="button"
+              onClick={() => void handleBatchSetupStores(missingPermStores, false)}
+              className="ps-press shrink-0 rounded-lg bg-emerald-700 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-800"
+            >
+              Re-enable in 1 click
+            </button>
+          </div>
+        )}
+
         {showGuide && (
           <OnboardingGuide
             settings={settings}
             addresses={addresses}
-            itemCount={items.filter((i) => i.name.trim().length > 0).length}
             onAddAddress={() => setEditingAddress(null)}
-            onSetSimulationMode={(sim) => void handleSetSimulationMode(sim)}
-            onToggleStore={handleGuideToggleStore}
-            onOpenOptions={openOptions}
+            onBatchSetupStores={handleBatchSetupStores}
             onDismiss={() => void handleDismissGuide()}
-            onCompare={() => void handleCompare()}
+            isFirstTime={!settings.onboardingCompleted}
           />
         )}
 

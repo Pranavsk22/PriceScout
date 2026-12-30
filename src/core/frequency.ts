@@ -1,4 +1,5 @@
 import { INDIAN_GROCERY_CATALOG, type PackOption } from './catalog';
+import { normalizeInputTypos } from './disambiguation';
 import { normalizeText } from './matching';
 import type { ItemPurchasePattern, RequestedItem, Unit } from './models';
 import { parseGroceryLine } from './parser';
@@ -292,7 +293,7 @@ function formatSuggestionDisplay(item: {
 }
 
 function matchScore(haystack: string, query: string, aliases: readonly string[] = []): number {
-  const q = normalizeText(query);
+  const q = normalizeText(normalizeInputTypos(query));
   if (!q) return 0;
   const h = normalizeText(haystack);
   if (h === q) return 1000;

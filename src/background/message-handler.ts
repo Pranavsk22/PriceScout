@@ -68,6 +68,10 @@ export async function handleExtensionMessage(rawMessage: unknown): Promise<Exten
         await clearAllExtensionData();
         return { ok: true };
       }
+      case 'CHECK_ITEM_OPTIONS': {
+        const result = await orchestrator.checkItemOptions(msg.item, msg.address);
+        return { ok: true, data: result };
+      }
     }
   } catch (error) {
     return {

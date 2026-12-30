@@ -2,6 +2,8 @@ import {
   extensionMessageSchema,
   type ExtensionMessage,
   type RunState,
+  type StoreId,
+  type Unit,
   type VerifiedQuote,
 } from '@/core';
 
@@ -70,3 +72,20 @@ export function subscribeRunStateUpdates(
 export type VerifyCartResponse =
   | { kind: 'verified'; quote: VerifiedQuote }
   | { kind: 'confirm_existing_cart'; existingCartItemCount: number };
+
+export interface LiveItemOption {
+  title: string;
+  brand?: string;
+  variant?: string;
+  packSize?: number;
+  unit?: Unit;
+  packFormat?: string;
+  pricePaise: number;
+  productUrl: string;
+}
+
+export interface CheckItemOptionsResponse {
+  storeId: StoreId;
+  options: LiveItemOption[];
+  note?: string;
+}

@@ -1,8 +1,11 @@
 import {
   BookmarkPlus,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
   Clock,
+  HelpCircle,
+  Loader2,
   MapPin,
   Minus,
   Pencil,
@@ -15,8 +18,12 @@ import {
 import { useMemo, useState } from 'react';
 import { SAMPLE_GROCERY_LISTS } from '@/adapters/fake/fixtures';
 import {
+  STORE_CATALOG,
+  applyClarificationOption,
   computeFrequencySuggestion,
   createEmptyItem,
+  detectItemAmbiguity,
+  formatINR,
   formatPackSize,
   formatSuggestionChipMeta,
   getDueAndTypicalSuggestions,
@@ -25,15 +32,26 @@ import {
   parseGroceryList,
   type Address,
   type AppSettings,
+  type ClarificationOption,
   type ItemPurchasePattern,
   type PackOption,
   type RequestedItem,
   type SavedList,
   type SimulationScenario,
   type SmartItemSuggestion,
+  type StoreId,
   type Unit,
 } from '@/core';
+import type { LiveItemOption } from '@/platform/messaging';
 import { formatCount } from '../utils/format';
+
+export interface LiveOptionsState {
+  loading: boolean;
+  storeId?: StoreId;
+  options: LiveItemOption[];
+  note?: string;
+  error?: string;
+}
 
 interface ListViewProps {
   addresses: Address[];
@@ -49,6 +67,8 @@ interface ListViewProps {
   onChangeItems: (items: RequestedItem[]) => void;
   purchasePatterns: ItemPurchasePattern[];
   onSetItemCadence: (item: RequestedItem, intervalDays: number | undefined) => void;
+  liveOptionsByItemId?: Record<string, LiveOptionsState>;
+  onCheckLiveOptions?: (item: RequestedItem) => void;
   savedLists: SavedList[];
   onSaveList: (name: string) => void;
   onLoadList: (list: SavedList) => void;
@@ -91,6 +111,8 @@ export function ListView({
   onChangeItems,
   purchasePatterns,
   onSetItemCadence,
+  liveOptionsByItemId = {},
+  onCheckLiveOptions,
   savedLists,
   onSaveList,
   onLoadList,
@@ -105,8 +127,22 @@ export function ListView({
   const [parseNotice, setParseNotice] = useState<string | null>(null);
   const [saveListName, setSaveListName] = useState('');
   const [showSaveRow, setShowSaveRow] = useState(false);
+  const [pendingClarifyConfirm, setPendingClarifyConfirm] = useState(false);
 
   const selectedAddress = addresses.find((a) => a.id === selectedAddressId) ?? null;
+
+  const ambiguityByItemId = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof detectItemAmbiguity>>();
+    for (const item of items) {
+      map.set(item.id, detectItemAmbiguity(item));
+    }
+    return map;
+  }, [items]);
+
+  const ambiguousItems = useMemo(
+    () => items.filter((item) => Boolean(ambiguityByItemId.get(item.id))),
+    [items, ambiguityByItemId],
+  );
 
   const smartSuggestions = useMemo(
     () => getSmartItemSuggestions(smartQuery, purchasePatterns, Date.now(), 8),
@@ -233,6 +269,53 @@ export function ListView({
 
   const updateItem = (id: string, patch: Partial<RequestedItem>): void => {
     onChangeItems(items.map((item) => (item.id === id ? { ...item, ...patch } : item)));
+  };
+
+  const applyClarification = (item: RequestedItem, option: ClarificationOption): void => {
+    const next = applyClarificationOption(item, option);
+    onChangeItems(items.map((i) => (i.id === item.id ? next : i)));
+    setPendingClarifyConfirm(false);
+    setParseNotice(
+      `Locked exact item: ${[option.brand, option.name, option.label].filter(Boolean).slice(0, 2).join(' · ')} (${option.label}).`,
+    );
+  };
+
+  const applyLiveOption = (item: RequestedItem, opt: LiveItemOption): void => {
+    const packText = formatPackSize(opt.packSize, opt.unit);
+    const next: RequestedItem = {
+      ...item,
+      rawText: [opt.title, packText, item.quantity > 1 ? `x ${item.quantity}` : undefined]
+        .filter(Boolean)
+        .join(' '),
+      name: opt.title,
+      brand: opt.brand ?? item.brand,
+      variant: opt.variant ?? item.variant,
+      packSize: opt.packSize ?? item.packSize,
+      unit: opt.unit ?? item.unit,
+      packFormat: opt.packFormat ?? item.packFormat,
+      clarified: true,
+    };
+    onChangeItems(items.map((i) => (i.id === item.id ? next : i)));
+    setPendingClarifyConfirm(false);
+    setParseNotice(`Locked live item: ${opt.title}.`);
+  };
+
+  const handleCompareClick = (): void => {
+    if (ambiguousItems.length > 0) {
+      setPendingClarifyConfirm(true);
+      return;
+    }
+    setPendingClarifyConfirm(false);
+    onCompare();
+  };
+
+  const scrollToFirstAmbiguous = (): void => {
+    const first = ambiguousItems[0];
+    if (!first) return;
+    document.getElementById(`list-item-${first.id}`)?.scrollIntoView({
+      behavior: 'smooth',
+      block: 'center',
+    });
   };
 
   const removeItem = (id: string): void => {
@@ -613,19 +696,54 @@ export function ListView({
         )}
 
         {isWorkspace && (
-          <button
-            type="button"
-            onClick={onCompare}
-            disabled={!canCompare}
-            className="ps-press mt-3 flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-700 px-4 py-2.5 text-[13px] font-semibold text-white shadow-sm shadow-emerald-900/15 hover:bg-emerald-800 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600 disabled:shadow-none"
-          >
-            <Play className="h-4 w-4 shrink-0 fill-current" aria-hidden="true" />
-            <span className="truncate">
-              {isComparing
-                ? 'Comparing stores…'
-                : `Compare across ${formatCount(enabledStoreCount, 'store')}`}
-            </span>
-          </button>
+          <div className="mt-3">
+            {pendingClarifyConfirm && ambiguousItems.length > 0 && (
+              <div
+                role="status"
+                className="mb-2.5 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950"
+              >
+                <p className="font-semibold">
+                  {formatCount(ambiguousItems.length, 'item')} still could mean more than one
+                  pack or size.
+                </p>
+                <p className="mt-0.5 text-[11px] text-amber-900/90">
+                  Pick the exact one below for cleaner price matching, or search anyway.
+                </p>
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={scrollToFirstAmbiguous}
+                    className="rounded-lg bg-amber-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-amber-800"
+                  >
+                    Review items
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPendingClarifyConfirm(false);
+                      onCompare();
+                    }}
+                    className="rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-medium text-amber-950 hover:bg-amber-100"
+                  >
+                    Compare anyway
+                  </button>
+                </div>
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={handleCompareClick}
+              disabled={!canCompare}
+              className="ps-press flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-700 px-4 py-2.5 text-[13px] font-semibold text-white shadow-sm shadow-emerald-900/15 hover:bg-emerald-800 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600 disabled:shadow-none"
+            >
+              <Play className="h-4 w-4 shrink-0 fill-current" aria-hidden="true" />
+              <span className="truncate">
+                {isComparing
+                  ? 'Comparing stores…'
+                  : `Compare across ${formatCount(enabledStoreCount, 'store')}`}
+              </span>
+            </button>
+          </div>
         )}
       </section>
 
@@ -656,16 +774,25 @@ export function ListView({
             {items.map((item) => {
               const pat = patternByKey.get(makePatternKey(item));
               const freq = pat ? computeFrequencySuggestion(pat, Date.now()) : null;
+              const prompt = ambiguityByItemId.get(item.id) ?? null;
+              const liveState = liveOptionsByItemId[item.id];
               return (
                 <li
                   key={item.id}
-                  className="rounded-xl border border-slate-200/80 bg-[#F8F9FB] p-2.5"
+                  id={`list-item-${item.id}`}
+                  className={`rounded-xl border p-2.5 ${
+                    prompt
+                      ? 'border-amber-300/90 bg-amber-50/35'
+                      : 'border-slate-200/80 bg-[#F8F9FB]'
+                  }`}
                 >
                   <div className="flex items-center gap-1.5">
                     <input
                       type="text"
                       value={item.name}
-                      onChange={(e) => updateItem(item.id, { name: e.target.value })}
+                      onChange={(e) =>
+                        updateItem(item.id, { name: e.target.value, clarified: undefined })
+                      }
                       placeholder="Item name"
                       aria-label="Item name"
                       className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-900"
@@ -714,7 +841,10 @@ export function ListView({
                       type="text"
                       value={item.brand ?? ''}
                       onChange={(e) =>
-                        updateItem(item.id, { brand: e.target.value || undefined })
+                        updateItem(item.id, {
+                          brand: e.target.value || undefined,
+                          clarified: undefined,
+                        })
                       }
                       placeholder="Brand"
                       aria-label="Brand"
@@ -724,7 +854,10 @@ export function ListView({
                       type="text"
                       value={item.variant ?? ''}
                       onChange={(e) =>
-                        updateItem(item.id, { variant: e.target.value || undefined })
+                        updateItem(item.id, {
+                          variant: e.target.value || undefined,
+                          clarified: undefined,
+                        })
                       }
                       placeholder="Variant"
                       aria-label="Variant"
@@ -740,6 +873,7 @@ export function ListView({
                           packSize: e.target.value
                             ? Number.parseFloat(e.target.value)
                             : undefined,
+                          clarified: undefined,
                         })
                       }
                       placeholder="Size"
@@ -751,6 +885,7 @@ export function ListView({
                       onChange={(e) =>
                         updateItem(item.id, {
                           unit: (e.target.value || undefined) as Unit | undefined,
+                          clarified: undefined,
                         })
                       }
                       aria-label="Unit"
@@ -764,6 +899,138 @@ export function ListView({
                       ))}
                     </select>
                   </div>
+
+                  {/* Exact-item badge when user already clarified */}
+                  {item.clarified && !prompt && (
+                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 font-semibold text-emerald-900">
+                        <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                        Exact item{item.packFormat ? ` · ${item.packFormat}` : ''}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateItem(item.id, {
+                            clarified: false,
+                            packFormat: undefined,
+                          })
+                        }
+                        className="text-[10.5px] font-medium text-slate-600 underline decoration-slate-300 underline-offset-2 hover:text-slate-900"
+                      >
+                        Change
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Inline intelligent disambiguation card */}
+                  {prompt && (
+                    <div
+                      role="region"
+                      aria-label={prompt.headline}
+                      className="mt-2 rounded-xl border border-amber-200 bg-white p-2.5 shadow-2xs"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="flex items-center gap-1 text-[12px] font-semibold text-slate-900">
+                            <HelpCircle
+                              className="h-3.5 w-3.5 shrink-0 text-amber-700"
+                              aria-hidden="true"
+                            />
+                            {prompt.headline}
+                          </p>
+                          <p className="mt-0.5 text-[11px] leading-snug text-slate-600">
+                            {prompt.typoCorrection
+                              ? `Showing options for “${prompt.typoCorrection}”. `
+                              : ''}
+                            {prompt.reason}
+                          </p>
+                        </div>
+                      </div>
+
+                      {prompt.options.length > 0 && (
+                        <div className="mt-2 flex flex-wrap gap-1.5">
+                          {prompt.options.map((opt) => (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => applyClarification(item, opt)}
+                              title={opt.detail}
+                              className="ps-press rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-left text-[11px] font-semibold text-slate-800 hover:border-emerald-500 hover:bg-emerald-50 hover:text-emerald-950"
+                            >
+                              {opt.label}
+                              {opt.detail ? (
+                                <span className="block text-[9.5px] font-normal text-slate-500">
+                                  {opt.detail}
+                                </span>
+                              ) : null}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+
+                      {onCheckLiveOptions && selectedAddress && enabledStoreCount > 0 && (
+                        <div className="mt-2">
+                          <button
+                            type="button"
+                            disabled={liveState?.loading}
+                            onClick={() => onCheckLiveOptions(item)}
+                            className="ps-press inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-900 hover:bg-emerald-100 disabled:opacity-60"
+                          >
+                            {liveState?.loading ? (
+                              <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                            ) : (
+                              <Search className="h-3 w-3" aria-hidden="true" />
+                            )}
+                            {liveState?.loading
+                              ? 'Checking live options…'
+                              : 'Check options live'}
+                          </button>
+
+                          {liveState?.error && (
+                            <p className="mt-1 text-[10.5px] text-rose-700">
+                              {liveState.error}
+                            </p>
+                          )}
+                          {liveState?.note && (
+                            <p className="mt-1 text-[10.5px] text-slate-500">
+                              {liveState.note}
+                            </p>
+                          )}
+                          {liveState && liveState.options.length > 0 && (
+                            <div className="mt-1.5">
+                              <p className="mb-1 text-[10px] font-medium text-slate-500">
+                                Live options from{' '}
+                                {liveState.storeId
+                                  ? STORE_CATALOG[liveState.storeId].displayName
+                                  : 'store'}
+                                :
+                              </p>
+                              <div className="flex flex-col gap-1">
+                                {liveState.options.map((opt, idx) => (
+                                  <button
+                                    key={`${opt.title}-${idx}`}
+                                    type="button"
+                                    onClick={() => applyLiveOption(item, opt)}
+                                    className="ps-press flex items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/40 px-2 py-1.5 text-left text-[11px] hover:bg-emerald-100/70"
+                                  >
+                                    <span className="min-w-0 flex-1 truncate font-medium text-slate-900">
+                                      {opt.title}
+                                      {opt.packSize && opt.unit
+                                        ? ` · ${formatPackSize(opt.packSize, opt.unit)}`
+                                        : ''}
+                                    </span>
+                                    <span className="ps-tabular shrink-0 font-semibold text-emerald-900">
+                                      {formatINR(opt.pricePaise)}
+                                    </span>
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
                     <div className="flex flex-wrap gap-3">
@@ -822,19 +1089,51 @@ export function ListView({
 
       {/* Primary Compare CTA (sticky only in compact side panel) */}
       {!isWorkspace && (
-        <button
-          type="button"
-          onClick={onCompare}
-          disabled={!canCompare}
-          className="ps-press sticky bottom-3 z-10 flex w-full items-center justify-center gap-2 rounded-2xl bg-emerald-700 px-4 py-3 text-[13px] font-semibold text-white shadow-lg shadow-emerald-900/15 hover:bg-emerald-800 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600 disabled:shadow-none"
-        >
-          <Play className="h-4 w-4 shrink-0 fill-current" aria-hidden="true" />
-          <span className="truncate">
-            {isComparing
-              ? 'Comparing stores…'
-              : `Compare across ${formatCount(enabledStoreCount, 'store')}`}
-          </span>
-        </button>
+        <div className="sticky bottom-3 z-10 flex flex-col gap-2">
+          {pendingClarifyConfirm && ambiguousItems.length > 0 && (
+            <div
+              role="status"
+              className="rounded-2xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950 shadow-md"
+            >
+              <p className="font-semibold">
+                {formatCount(ambiguousItems.length, 'item')} could mean more than one pack or
+                size.
+              </p>
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                <button
+                  type="button"
+                  onClick={scrollToFirstAmbiguous}
+                  className="rounded-lg bg-amber-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-amber-800"
+                >
+                  Review items
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPendingClarifyConfirm(false);
+                    onCompare();
+                  }}
+                  className="rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-medium text-amber-950 hover:bg-amber-100"
+                >
+                  Compare anyway
+                </button>
+              </div>
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={handleCompareClick}
+            disabled={!canCompare}
+            className="ps-press flex w-full items-center justify-center gap-2 rounded-2xl bg-emerald-700 px-4 py-3 text-[13px] font-semibold text-white shadow-lg shadow-emerald-900/15 hover:bg-emerald-800 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600 disabled:shadow-none"
+          >
+            <Play className="h-4 w-4 shrink-0 fill-current" aria-hidden="true" />
+            <span className="truncate">
+              {isComparing
+                ? 'Comparing stores…'
+                : `Compare across ${formatCount(enabledStoreCount, 'store')}`}
+            </span>
+          </button>
+        </div>
       )}
     </div>
   );

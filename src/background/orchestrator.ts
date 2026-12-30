@@ -21,7 +21,11 @@ import {
   type StoreRunState,
 } from '@/core';
 import { createChromeLiveTabBridge } from '@/platform/live-tab-bridge';
-import { broadcastRunState, type VerifyCartResponse } from '@/platform/messaging';
+import {
+  broadcastRunState,
+  type CheckItemOptionsResponse,
+  type VerifyCartResponse,
+} from '@/platform/messaging';
 import type { LiveTabBridge } from '@/platform/store-bridge';
 import {
   appendRunLogs,
@@ -896,6 +900,100 @@ export class ComparisonOrchestrator {
     return {
       kind: 'verified',
       quote,
+    };
+  }
+
+  /**
+   * Runs a quick, read-only single-item lookup on one ready store so the user can pick
+   * the exact variant/size of an unusual item while drafting their list.
+   */
+  async checkItemOptions(
+    item: RequestedItem,
+    address: Address,
+  ): Promise<CheckItemOptionsResponse> {
+    const settings = await this.loadSettings();
+    const preferredOrder: StoreId[] = [
+      'zepto',
+      'blinkit',
+      'bigbasket',
+      'flipkart',
+      'instamart',
+      'amazon',
+    ];
+    const targetStoreId = preferredOrder.find((id) => {
+      const st = settings.stores[id];
+      return settings.simulationMode ? st.enabled : st.enabled && st.mode === 'live';
+    });
+    if (!targetStoreId) {
+      throw new Error(
+        'Enable at least one grocery app in Setup before checking live options.',
+      );
+    }
+
+    const adapter = this.createAdapter(targetStoreId, {
+      simulationMode: settings.simulationMode,
+      simulationScenario: settings.simulationScenario,
+      targetPinCode: address.pinCode,
+      targetAddress: address,
+      storeMode: settings.stores[targetStoreId].mode,
+      hasMembership: settings.stores[targetStoreId].hasMembership,
+    });
+
+    const queue = this.getQueue(targetStoreId);
+    const listings = await queue.enqueue(() =>
+      withReadRetry(() => adapter.search(item), { delayMs: this.retryDelayMs }),
+    );
+
+    const seen = new Set<string>();
+    const options: CheckItemOptionsResponse['options'] = [];
+    for (const listing of listings) {
+      if (listing.availability === 'not_found') continue;
+      const packKey =
+        listing.packSize && listing.unit ? `${listing.packSize}${listing.unit}` : '';
+      const key = `${listing.title.toLowerCase().trim()}|${packKey}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+
+      const lower = listing.title.toLowerCase();
+      let packFormat: string | undefined;
+      if (/\b(tetra\s*pak|tetra\s*pack|tetra|homogenis|homogeniz|carton)\b/.test(lower)) {
+        packFormat = 'Tetra Pack';
+      } else if (/\bpouch\b/.test(lower)) {
+        packFormat = 'Pouch';
+      } else if (/\bspray\b/.test(lower)) {
+        packFormat = 'Spray';
+      } else if (/\bcream\b/.test(lower)) {
+        packFormat = 'Cream';
+      } else if (/\broll[\s-]?on\b/.test(lower)) {
+        packFormat = 'Roll-On';
+      } else if (/\brefill\b/.test(lower)) {
+        packFormat = 'Refill';
+      } else if (/\bbottle\b/.test(lower)) {
+        packFormat = 'Bottle';
+      } else if (/\bjar\b/.test(lower)) {
+        packFormat = 'Jar';
+      }
+
+      options.push({
+        title: listing.title,
+        brand: listing.brand,
+        variant: listing.variant,
+        packSize: listing.packSize,
+        unit: listing.unit,
+        packFormat,
+        pricePaise: listing.pricePaise,
+        productUrl: listing.productUrl,
+      });
+      if (options.length >= 8) break;
+    }
+
+    return {
+      storeId: targetStoreId,
+      options,
+      note:
+        options.length === 0
+          ? `No live options returned by ${STORE_CATALOG[targetStoreId].displayName} right now.`
+          : undefined,
     };
   }
 
