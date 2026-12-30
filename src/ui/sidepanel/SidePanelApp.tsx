@@ -198,7 +198,7 @@ export function SidePanelApp({ layout = 'sidepanel' }: SidePanelAppProps) {
         const evaluated = res.listings.map((listing) =>
           evaluateMatch(item, listing, remembered),
         );
-        storeMap[storeId] = rankEvaluations(evaluated);
+        storeMap[storeId] = rankEvaluations(evaluated, item);
       }
       out[item.id] = storeMap;
     }

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  computeNearestPackComparison,
   evaluateMatch,
   isMatchAcceptableForPlan,
   makeChoiceKey,
@@ -233,8 +234,9 @@ describe('matching & remembered choices (FR-36, FR-37, AC-09, AC-11)', () => {
     expect(summaryMissing1L.hasExactPackAvailable).toBe(false);
     expect(summaryMissing1L.availablePackLabels).toEqual(['200 ml', '500 ml']);
     expect(summaryMissing1L.statusMessage).toBe(
-      '1 L not available — available: 200 ml, 500 ml',
+      '1 L not available — using nearest: 2× 500 ml',
     );
+    expect(summaryMissing1L.nearestPack?.totalPaise).toBe(8400);
     expect(summaryMissing1L.matchingCount).toBe(2);
 
     // Exact pack exists only out of stock
@@ -250,7 +252,7 @@ describe('matching & remembered choices (FR-36, FR-37, AC-09, AC-11)', () => {
     const summaryOos = summarizeStoreQuantity(milk, rankEvaluations([oos1L, eval500]));
     expect(summaryOos.hasExactPack).toBe(true);
     expect(summaryOos.hasExactPackAvailable).toBe(false);
-    expect(summaryOos.statusMessage).toBe('1 L is out of stock — available: 500 ml');
+    expect(summaryOos.statusMessage).toBe('1 L is out of stock — using nearest: 2× 500 ml');
 
     // Only unrelated rejected products
     const summaryRejected = summarizeStoreQuantity(milk, [rusk]);
@@ -280,5 +282,95 @@ describe('matching & remembered choices (FR-36, FR-37, AC-09, AC-11)', () => {
     expect(summaryLowStock.statusMessage).toBe(
       '280 g available, but only 2 left (requested 3)',
     );
+  });
+
+  it('picks nearest weight with remainder check (1.2 kg Atta -> 1 kg + 200 g or 1 kg only)', () => {
+    const atta = parseGroceryLine('Aashirvaad Whole Wheat Atta 1.2 kg')!;
+    const eval1kg = evaluateMatch(
+      atta,
+      makeListing({
+        productId: 'atta-1',
+        title: 'Aashirvaad Whole Wheat Atta',
+        brand: 'Aashirvaad',
+        variant: 'whole wheat',
+        packSize: 1,
+        unit: 'kg',
+        pricePaise: 6500,
+      }),
+    );
+    const eval2kg = evaluateMatch(
+      atta,
+      makeListing({
+        productId: 'atta-2',
+        title: 'Aashirvaad Whole Wheat Atta',
+        brand: 'Aashirvaad',
+        variant: 'whole wheat',
+        packSize: 2,
+        unit: 'kg',
+        pricePaise: 12500,
+      }),
+    );
+    const eval200g = evaluateMatch(
+      atta,
+      makeListing({
+        productId: 'atta-200',
+        title: 'Aashirvaad Whole Wheat Atta',
+        brand: 'Aashirvaad',
+        variant: 'whole wheat',
+        packSize: 200,
+        unit: 'g',
+        pricePaise: 1800,
+      }),
+    );
+
+    // Remainder 200 g IS available -> combine 1 kg + 200 g
+    const withRem = computeNearestPackComparison(atta, [eval2kg, eval1kg, eval200g]);
+    expect(withRem?.basePart.packLabel).toBe('1 kg');
+    expect(withRem?.remainderPart?.packLabel).toBe('200 g');
+    expect(withRem?.totalPaise).toBe(8300);
+    expect(withRem?.message).toBe('1.2 kg not available — using 1 kg + 200 g');
+
+    // Remainder 200 g NOT available -> 1 kg alone, transparently flagged
+    const withoutRem = computeNearestPackComparison(atta, [eval2kg, eval1kg]);
+    expect(withoutRem?.basePart.packLabel).toBe('1 kg');
+    expect(withoutRem?.remainderPart).toBeNull();
+    expect(withoutRem?.missingRemainderLabel).toBe('200 g');
+    expect(withoutRem?.totalPaise).toBe(6500);
+    expect(withoutRem?.message).toBe(
+      '1.2 kg not available — using 1 kg (200 g not available)',
+    );
+  });
+
+  it('prefers 30 g Dairy Milk Fruit & Nut over 258 g Silk multipack for a 36 g request', () => {
+    const choc = parseGroceryLine('Cadbury Dairy Milk Fruit & Nut Chocolate Bar 36 g')!;
+    const evalSilk258 = evaluateMatch(
+      choc,
+      makeListing({
+        productId: 'silk-258',
+        title: 'Cadbury Dairy Milk Silk Fruit & Nut Chocolate Bar 2x129 g',
+        brand: 'Cadbury',
+        packSize: 258,
+        unit: 'g',
+        pricePaise: 38808,
+      }),
+    );
+    const eval30 = evaluateMatch(
+      choc,
+      makeListing({
+        productId: 'dm-30',
+        title: 'Cadbury Dairy Milk Fruit & Nut Chocolate 30 g',
+        brand: 'Cadbury',
+        packSize: 30,
+        unit: 'g',
+        pricePaise: 4500,
+      }),
+    );
+    const ranked = rankEvaluations([evalSilk258, eval30], choc);
+    expect(ranked[0]?.listing.productId).toBe('dm-30');
+
+    const nearest = computeNearestPackComparison(choc, ranked);
+    expect(nearest?.basePart.packLabel).toBe('30 g');
+    expect(nearest?.totalPaise).toBe(4500);
+    expect(nearest?.message).toContain('30 g');
   });
 });

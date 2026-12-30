@@ -25,18 +25,22 @@ function delay(ms: number): Promise<void> {
 async function ensureBackgroundVisibleTab(
   tabId: number,
   movedTabIds: Set<number>,
+  tabTracker: OwnedTabTracker,
 ): Promise<boolean> {
   if (movedTabIds.has(tabId) || typeof chrome === 'undefined' || !chrome.windows?.create) {
     return false;
   }
   try {
-    await chrome.windows.create({
+    const win = await chrome.windows.create({
       tabId,
       focused: false,
       type: 'popup',
       width: 1024,
       height: 768,
     });
+    if (win?.id !== undefined) {
+      tabTracker.trackOwnedWindow?.(win.id);
+    }
     movedTabIds.add(tabId);
     await delay(650);
     return true;
@@ -223,15 +227,17 @@ export function createChromeLiveTabBridge(tabTracker: OwnedTabTracker): LiveTabB
         );
       } catch (err) {
         const msg = err instanceof Error ? err.message : '';
-        // Zepto cold-loaded pages can stall while document.visibilityState === 'hidden'.
-        // Move ONLY that stalled tab ONCE into an unfocused popup window (never switches the user's active tab).
+        // SPA stores (Zepto, Blinkit, Instamart) can stall while document.visibilityState === 'hidden'.
+        // Move ONLY the stalled tab ONCE into an unfocused popup window (never switches the user's active tab).
         if (
           /HIDDEN_TAB_STALL/i.test(msg) ||
-          (request.storeId === 'zepto' &&
+          ((request.storeId === 'zepto' ||
+            request.storeId === 'blinkit' ||
+            request.storeId === 'instamart') &&
             request.cmd === 'PS_STORE_GET_SESSION' &&
             /timed out/i.test(msg))
         ) {
-          await ensureBackgroundVisibleTab(tabId, movedTabIds);
+          await ensureBackgroundVisibleTab(tabId, movedTabIds, tabTracker);
           return withTimeout(
             sendStoreCommand<T>(tabId, request),
             COMMAND_TIMEOUT_MS,

@@ -165,15 +165,29 @@ export function MatrixView({
                       );
                     }
 
-                    const activeEval = qtySummary.activeEval;
-                    const pricePaise = getEffectiveUnitPricePaise(activeEval.listing);
-                    const isExact = activeEval.label === 'exact';
-                    const packLabel = qtySummary.activePackLabel ?? 'Size ?';
+                    const nearest = qtySummary.nearestPack;
+                    const activeEval = nearest?.basePart.evaluation ?? qtySummary.activeEval;
+                    const pricePaise = nearest
+                      ? nearest.totalPaise
+                      : getEffectiveUnitPricePaise(activeEval.listing);
+                    const isExact = activeEval.label === 'exact' && !nearest;
+                    const packLabel = nearest
+                      ? nearest.remainderPart
+                        ? `${nearest.basePart.packLabel} + ${nearest.remainderPart.packLabel}`
+                        : nearest.basePart.quantity > 1
+                          ? `${nearest.basePart.quantity}× ${nearest.basePart.packLabel}`
+                          : nearest.basePart.packLabel
+                      : (qtySummary.activePackLabel ?? 'Size ?');
                     const missingReqPack = Boolean(
                       qtySummary.requestedPackLabel && !qtySummary.hasExactPackAvailable,
                     );
-                    const availSummary =
-                      qtySummary.availablePackLabels.length > 0
+                    const availSummary = nearest
+                      ? nearest.missingRemainderLabel
+                        ? `No ${nearest.missingRemainderLabel} extra`
+                        : nearest.remainderPart
+                          ? 'Matched via 2 packs'
+                          : 'Nearest available'
+                      : qtySummary.availablePackLabels.length > 0
                         ? `Avail: ${qtySummary.availablePackLabels.slice(0, 3).join(', ')}${qtySummary.availablePackLabels.length > 3 ? '…' : ''}`
                         : qtySummary.unavailablePackLabels.length > 0
                           ? `OOS: ${qtySummary.unavailablePackLabels.slice(0, 2).join(', ')}`
@@ -200,9 +214,11 @@ export function MatrixView({
                           {formatINR(pricePaise)}
                         </div>
                         <div className="ps-tabular mt-0.5 text-[10px] whitespace-nowrap text-slate-600">
-                          {item.quantity > 1 && qtySummary.activeTotalLabel
-                            ? `${packLabel} (${qtySummary.activeTotalLabel})`
-                            : `${packLabel} · ${isExact ? 'Exact' : activeEval.label}`}
+                          {nearest
+                            ? `${packLabel} (${nearest.deliveredTotalLabel})`
+                            : item.quantity > 1 && qtySummary.activeTotalLabel
+                              ? `${packLabel} (${qtySummary.activeTotalLabel})`
+                              : `${packLabel} · ${isExact ? 'Exact' : activeEval.label}`}
                         </div>
                         {missingReqPack && (
                           <div className="mt-0.5 text-[9.5px] leading-tight font-medium text-amber-900">

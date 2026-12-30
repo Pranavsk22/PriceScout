@@ -1661,10 +1661,10 @@ export async function handleSearch(
         return valid.length > 0 ? valid : null;
       }
       // Confirmed live on www.zepto.com/search: cold-loading /search while hidden freezes
-      // Next.js at __next-route-announcer__ (bodyLen=0). Fail fast so the bridge wakes the tab.
+      // Next.js at bodyLen=0..336. Fail fast so the bridge wakes the tab in an unfocused popup.
       if (
         document.visibilityState === 'hidden' &&
-        (document.body?.innerText ?? '').trim().length === 0 &&
+        (document.body?.innerText ?? '').trim().length < 400 &&
         Date.now() - startedAt >= 1_000
       ) {
         return 'HIDDEN_TAB_STALL';
@@ -1683,13 +1683,26 @@ export async function handleSearch(
   }
 
   if (storeId === 'blinkit') {
-    const parsed = await waitForValue(() => {
+    const startedAt = Date.now();
+    const parsed = await waitForValue<Listing[] | 'HIDDEN_TAB_STALL'>(() => {
       const cards = readBlinkitCardsFromDom();
-      if (cards.length === 0) return null;
-      const eta = readEtaMinutes(storeId);
-      const valid = parseBlinkitCards(cards, eta);
-      return valid.length > 0 ? valid : null;
+      if (cards.length > 0) {
+        const eta = readEtaMinutes(storeId);
+        const valid = parseBlinkitCards(cards, eta);
+        return valid.length > 0 ? valid : null;
+      }
+      if (
+        document.visibilityState === 'hidden' &&
+        (document.body?.innerText ?? '').trim().length < 400 &&
+        Date.now() - startedAt >= 1_200
+      ) {
+        return 'HIDDEN_TAB_STALL';
+      }
+      return null;
     }, 10_000);
+    if (parsed === 'HIDDEN_TAB_STALL') {
+      throw new Error('HIDDEN_TAB_STALL');
+    }
     if (parsed) return parsed;
     const latestSample = pageBodySample();
     if (/\b(no results found|couldn't find|nothing found)\b/i.test(latestSample)) {
@@ -1702,23 +1715,37 @@ export async function handleSearch(
     throw new Error('NOT_SERVICEABLE: Amazon.in Fresh does not deliver to this location.');
   }
 
-  const parsed = await waitForValue(() => {
+  const genericStartedAt = Date.now();
+  const parsed = await waitForValue<Listing[] | 'NOT_SERVICEABLE' | 'HIDDEN_TAB_STALL'>(() => {
     if (storeId === 'amazon' && detectAmazonUnserviceable()) {
       return 'NOT_SERVICEABLE' as const;
     }
     const cards = readGenericStoreCardsFromDom(storeId);
-    if (cards.length === 0) return null;
-    const eta = readEtaMinutes(storeId);
-    const valid =
-      storeId === 'instamart'
-        ? parseInstamartCards(cards, eta)
-        : storeId === 'bigbasket'
-          ? parseBigBasketCards(cards, eta)
-          : storeId === 'amazon'
-            ? parseAmazonCards(cards, eta)
-            : parseFlipkartCards(cards, eta);
-    return valid.length > 0 ? valid : null;
+    if (cards.length > 0) {
+      const eta = readEtaMinutes(storeId);
+      const valid =
+        storeId === 'instamart'
+          ? parseInstamartCards(cards, eta)
+          : storeId === 'bigbasket'
+            ? parseBigBasketCards(cards, eta)
+            : storeId === 'amazon'
+              ? parseAmazonCards(cards, eta)
+              : parseFlipkartCards(cards, eta);
+      return valid.length > 0 ? valid : null;
+    }
+    if (
+      storeId === 'instamart' &&
+      document.visibilityState === 'hidden' &&
+      (document.body?.innerText ?? '').trim().length < 400 &&
+      Date.now() - genericStartedAt >= 1_200
+    ) {
+      return 'HIDDEN_TAB_STALL';
+    }
+    return null;
   }, 10_000);
+  if (parsed === 'HIDDEN_TAB_STALL') {
+    throw new Error('HIDDEN_TAB_STALL');
+  }
   if (parsed === 'NOT_SERVICEABLE') {
     throw new Error('NOT_SERVICEABLE: Amazon.in Fresh does not deliver to this location.');
   }

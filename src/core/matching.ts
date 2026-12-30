@@ -11,6 +11,7 @@ import {
   formatPackSize,
   formatTotalQuantity,
   normalizePackQuantity,
+  type BaseUnitKind,
 } from './units';
 
 const SYNONYMS: Readonly<Record<string, string>> = {
@@ -319,12 +320,68 @@ export function isMatchAcceptableForPlan(
   return true;
 }
 
-export function rankEvaluations(evaluations: readonly MatchEvaluation[]): MatchEvaluation[] {
+const UNREQUESTED_FLAVOR_MODIFIERS = new Set([
+  'silk',
+  'bubbly',
+  'crackle',
+  'oreo',
+  'minis',
+  'shots',
+  'lickables',
+]);
+
+function countUnrequestedFlavorModifiers(item: RequestedItem, title: string): number {
+  const reqText = `${item.brand ?? ''} ${item.variant ?? ''} ${item.name}`.toLowerCase();
+  const titleLower = title.toLowerCase();
+  let extra = 0;
+  for (const mod of UNREQUESTED_FLAVOR_MODIFIERS) {
+    if (titleLower.includes(mod) && !reqText.includes(mod)) {
+      extra += 1;
+    }
+  }
+  return extra;
+}
+
+function getEffectiveListingPrice(listing: Listing): number {
+  return listing.isMemberActive && listing.membershipPricePaise !== undefined
+    ? listing.membershipPricePaise
+    : listing.pricePaise;
+}
+
+function formatNormAmount(kind: BaseUnitKind, amount: number): string {
+  if (kind === 'weight_g') {
+    if (amount >= 1000) {
+      const kg = amount / 1000;
+      return `${Number.isInteger(kg) ? kg : Number(kg.toFixed(2))} kg`;
+    }
+    return `${Math.round(amount)} g`;
+  }
+  if (kind === 'volume_ml') {
+    if (amount >= 1000) {
+      const l = amount / 1000;
+      return `${Number.isInteger(l) ? l : Number(l.toFixed(2))} L`;
+    }
+    return `${Math.round(amount)} ml`;
+  }
+  if (kind === 'pack') {
+    const rounded = Math.round(amount);
+    return `${rounded} pack${rounded === 1 ? '' : 's'}`;
+  }
+  const rounded = Math.round(amount);
+  return `${rounded} pc${rounded === 1 ? '' : 's'}`;
+}
+
+export function rankEvaluations(
+  evaluations: readonly MatchEvaluation[],
+  item?: RequestedItem,
+): MatchEvaluation[] {
   const labelRank: Readonly<Record<MatchLabel, number>> = {
     exact: 0,
     similar: 1,
     rejected: 2,
   };
+  const reqNorm = item ? normalizePackQuantity(item.packSize, item.unit) : null;
+
   return [...evaluations].sort((a, b) => {
     if (a.fromRememberedChoice !== b.fromRememberedChoice) {
       return a.fromRememberedChoice ? -1 : 1;
@@ -337,19 +394,191 @@ export function rankEvaluations(evaluations: readonly MatchEvaluation[]): MatchE
     if (availA !== availB) {
       return availA - availB;
     }
+    // When comparing non-rejected 'similar' packs for a requested weight/volume, prefer the
+    // right sub-brand (avoid "Silk" when not requested) and the NEAREST pack size (e.g. 30 g
+    // beats 258 g for a 36 g request; 1 kg beats 2 kg for a 1.2 kg request).
+    if (item && reqNorm && a.label === 'similar' && b.label === 'similar') {
+      const extraModA = countUnrequestedFlavorModifiers(item, a.listing.title);
+      const extraModB = countUnrequestedFlavorModifiers(item, b.listing.title);
+      if (extraModA !== extraModB) {
+        return extraModA - extraModB;
+      }
+      const normA = normalizePackQuantity(a.listing.packSize, a.listing.unit);
+      const normB = normalizePackQuantity(b.listing.packSize, b.listing.unit);
+      const sameA = normA && normA.kind === reqNorm.kind;
+      const sameB = normB && normB.kind === reqNorm.kind;
+      if (sameA && !sameB) return -1;
+      if (!sameA && sameB) return 1;
+      if (sameA && sameB) {
+        const distA = Math.abs(normA.amount - reqNorm.amount);
+        const distB = Math.abs(normB.amount - reqNorm.amount);
+        if (Math.abs(distA - distB) > 0.001) {
+          return distA - distB;
+        }
+        // Tie-break toward the pack <= requested (e.g. 1 kg over 1.4 kg for 1.2 kg).
+        const underA = normA.amount <= reqNorm.amount ? 0 : 1;
+        const underB = normB.amount <= reqNorm.amount ? 0 : 1;
+        if (underA !== underB) return underA - underB;
+      }
+    }
     if (b.score !== a.score) {
       return b.score - a.score;
     }
-    const priceA =
-      a.listing.isMemberActive && a.listing.membershipPricePaise !== undefined
-        ? a.listing.membershipPricePaise
-        : a.listing.pricePaise;
-    const priceB =
-      b.listing.isMemberActive && b.listing.membershipPricePaise !== undefined
-        ? b.listing.membershipPricePaise
-        : b.listing.pricePaise;
-    return priceA - priceB;
+    return getEffectiveListingPrice(a.listing) - getEffectiveListingPrice(b.listing);
   });
+}
+
+export interface NearestPackPart {
+  evaluation: MatchEvaluation;
+  quantity: number;
+  packLabel: string;
+  subtotalPaise: number;
+}
+
+export interface NearestPackComparison {
+  requestedTotalLabel: string;
+  basePart: NearestPackPart;
+  remainderPart: NearestPackPart | null;
+  missingRemainderLabel: string | null;
+  totalPaise: number;
+  deliveredTotalLabel: string;
+  message: string;
+}
+
+/**
+ * When the requested weight/volume is missing at a store (e.g. 1.2 kg Atta when only
+ * 1 kg and 2 kg exist, or 36 g chocolate when only 30 g and 258 g exist), picks the
+ * nearest available weight (preferring the largest pack <= target, like 1 kg for 1.2 kg),
+ * checks whether the exact remainder pack (e.g. 200 g) is also available, and computes the
+ * honest total cost for cost comparison.
+ */
+export function computeNearestPackComparison(
+  item: RequestedItem,
+  evaluations: readonly MatchEvaluation[],
+): NearestPackComparison | null {
+  const reqNorm = normalizePackQuantity(item.packSize, item.unit);
+  if (!reqNorm) return null;
+
+  const targetAmount = reqNorm.amount * Math.max(1, item.quantity);
+  const candidates = evaluations.filter(
+    (ev) => ev.label !== 'rejected' && ev.listing.availability === 'available',
+  );
+  if (candidates.length === 0) return null;
+
+  // Check if an exact single pack match is already available.
+  const hasExactSingle = candidates.some((ev) => {
+    const n = normalizePackQuantity(ev.listing.packSize, ev.listing.unit);
+    return n && n.kind === reqNorm.kind && Math.abs(n.amount - reqNorm.amount) < 0.01;
+  });
+  if (hasExactSingle) return null;
+
+  const sized = candidates
+    .map((ev) => {
+      const n = normalizePackQuantity(ev.listing.packSize, ev.listing.unit);
+      if (!n || n.kind !== reqNorm.kind || n.amount <= 0) return null;
+      return {
+        ev,
+        amount: n.amount,
+        extraMod: countUnrequestedFlavorModifiers(item, ev.listing.title),
+        price: getEffectiveListingPrice(ev.listing),
+      };
+    })
+    .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+
+  if (sized.length === 0) return null;
+
+  const reqTotalLabel = formatNormAmount(reqNorm.kind, targetAmount);
+
+  // Prefer packs without unrequested flavor modifiers (e.g. avoid Silk for plain Dairy Milk).
+  const minMod = Math.min(...sized.map((s) => s.extraMod));
+  const pool = sized.filter((s) => s.extraMod === minMod);
+
+  const underOrEqual = pool
+    .filter((s) => s.amount <= targetAmount + 0.01)
+    .sort((a, b) => {
+      if (Math.abs(b.amount - a.amount) > 0.01) return b.amount - a.amount;
+      return a.price - b.price;
+    });
+
+  const bestBase =
+    underOrEqual[0] ??
+    [...pool].sort((a, b) => {
+      const distA = Math.abs(a.amount - targetAmount);
+      const distB = Math.abs(b.amount - targetAmount);
+      if (Math.abs(distA - distB) > 0.01) return distA - distB;
+      return a.price - b.price;
+    })[0]!;
+
+  const baseQty =
+    bestBase.amount <= targetAmount + 0.01
+      ? Math.max(1, Math.floor((targetAmount + 0.01) / bestBase.amount))
+      : 1;
+  const baseDelivered = bestBase.amount * baseQty;
+  const basePackLabel =
+    formatPackSize(bestBase.ev.listing.packSize, bestBase.ev.listing.unit) ??
+    formatNormAmount(reqNorm.kind, bestBase.amount);
+  const basePart: NearestPackPart = {
+    evaluation: bestBase.ev,
+    quantity: baseQty,
+    packLabel: basePackLabel,
+    subtotalPaise: bestBase.price * baseQty,
+  };
+
+  const remainder = targetAmount - baseDelivered;
+  let remainderPart: NearestPackPart | null = null;
+  let missingRemainderLabel: string | null = null;
+
+  if (remainder > Math.max(1, targetAmount * 0.03)) {
+    const tolerance = Math.max(5, remainder * 0.05);
+    const remMatch = pool
+      .filter((s) => Math.abs(s.amount - remainder) <= tolerance)
+      .sort((a, b) => a.price - b.price)[0];
+
+    if (remMatch) {
+      const remLabel =
+        formatPackSize(remMatch.ev.listing.packSize, remMatch.ev.listing.unit) ??
+        formatNormAmount(reqNorm.kind, remMatch.amount);
+      remainderPart = {
+        evaluation: remMatch.ev,
+        quantity: 1,
+        packLabel: remLabel,
+        subtotalPaise: remMatch.price,
+      };
+    } else {
+      missingRemainderLabel = formatNormAmount(reqNorm.kind, remainder);
+    }
+  }
+
+  const totalPaise = basePart.subtotalPaise + (remainderPart?.subtotalPaise ?? 0);
+  const deliveredAmount =
+    baseDelivered +
+    (remainderPart
+      ? (normalizePackQuantity(
+          remainderPart.evaluation.listing.packSize,
+          remainderPart.evaluation.listing.unit,
+        )?.amount ?? 0)
+      : 0);
+  const deliveredTotalLabel = formatNormAmount(reqNorm.kind, deliveredAmount);
+  const baseDesc = baseQty > 1 ? `${baseQty}× ${basePackLabel}` : basePackLabel;
+
+  let message: string;
+  if (remainderPart) {
+    message = `${reqTotalLabel} not available — using ${baseDesc} + ${remainderPart.packLabel}`;
+  } else if (missingRemainderLabel) {
+    message = `${reqTotalLabel} not available — using ${baseDesc} (${missingRemainderLabel} not available)`;
+  } else {
+    message = `${reqTotalLabel} not available — using nearest: ${baseDesc}`;
+  }
+
+  return {
+    requestedTotalLabel: reqTotalLabel,
+    basePart,
+    remainderPart,
+    missingRemainderLabel,
+    totalPaise,
+    deliveredTotalLabel,
+    message,
+  };
 }
 
 export interface StoreQuantitySummary {
@@ -369,6 +598,8 @@ export interface StoreQuantitySummary {
   activeTotalLabel: string | null;
   isDifferentPack: boolean;
   hasShortStock: boolean;
+  /** Nearest available pack combination when exact requested weight/volume is missing. */
+  nearestPack: NearestPackComparison | null;
   /** Human-readable status explaining whether requested quantity exists and what is available. */
   statusMessage: string | null;
 }
@@ -471,12 +702,21 @@ export function summarizeStoreQuantity(
     activeEval.listing.stockLimit < item.quantity,
   );
 
+  const nearestPack =
+    hasExactPackAvailable || overrideProductId
+      ? null
+      : computeNearestPackComparison(item, evaluations);
+
   let statusMessage: string | null = null;
   if (matching.length === 0) {
     statusMessage =
       evaluations.length > 0
         ? `No matching product found (${evaluations.length} unrelated result${evaluations.length === 1 ? '' : 's'} rejected)`
         : 'No matching product found';
+  } else if (nearestPack) {
+    statusMessage = hasExactPack
+      ? `${requestedPackLabel ?? nearestPack.requestedTotalLabel} is out of stock — ${nearestPack.message.replace(/^[^—]+—\s*/, '')}`
+      : nearestPack.message;
   } else if (requestedPackLabel) {
     const availText =
       availablePackLabels.length > 0
@@ -514,6 +754,7 @@ export function summarizeStoreQuantity(
     activeTotalLabel,
     isDifferentPack,
     hasShortStock,
+    nearestPack,
     statusMessage,
   };
 }

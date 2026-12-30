@@ -656,7 +656,8 @@ describe('store-agent live DOM extraction & auto-PIN tests (happy-dom)', () => {
     expect(evals[2]?.label).toBe('rejected');
 
     const summary = summarizeStoreQuantity(req, evals);
-    expect(summary.statusMessage).toBe('1 L not available — available: 200 ml, 500 ml');
+    expect(summary.availablePackLabels).toEqual(['200 ml', '500 ml']);
+    expect(summary.statusMessage).toBe('1 L not available — using nearest: 2× 500 ml');
   });
 
   it('switches Zepto from saved "Home" label to PIN 600020 via dialog div suggestion and "Confirm & Continue"', async () => {
