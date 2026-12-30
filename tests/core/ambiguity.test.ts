@@ -177,4 +177,33 @@ describe('intelligent item disambiguation & voice-to-text typo handling', () => 
     expect(detectItemAmbiguity(parseGroceryLine('dettol')!)?.groupId).toBe('dettol');
     expect(detectItemAmbiguity(parseGroceryLine('bread')!)?.groupId).toBe('bread');
   });
+
+  it('does not misclassify Cadbury Dairy Milk or flavored/non-dairy items as plain milk', () => {
+    const dairyMilk = parseGroceryLine('Cadbury Dairy Milk')!;
+    expect(dairyMilk.brand).toBe('Cadbury');
+    const prompt = detectItemAmbiguity(dairyMilk);
+    expect(prompt?.groupId).toBe('missing-size');
+    expect(prompt?.isUnknownItem).toBe(true);
+
+    const nonMilkLines = [
+      'Cadbury Dairy Milk Silk',
+      'Britannia Milk Bikis',
+      'Chocolate Milkshake',
+      'Condensed Milk',
+      'Buttermilk',
+      'Almond Milk',
+      'Hair Oil',
+      'Bath Salt',
+      'Eggless Cake',
+      'Breadcrumbs',
+    ];
+    for (const line of nonMilkLines) {
+      const p = detectItemAmbiguity(parseGroceryLine(line)!);
+      expect(p?.groupId ?? 'none').not.toBe('generic-milk');
+      expect(p?.groupId ?? 'none').not.toBe('oil');
+      expect(p?.groupId ?? 'none').not.toBe('salt');
+      expect(p?.groupId ?? 'none').not.toBe('eggs');
+      expect(p?.groupId ?? 'none').not.toBe('bread');
+    }
+  });
 });

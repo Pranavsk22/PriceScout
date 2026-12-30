@@ -81,6 +81,9 @@ export interface LiveItemOption {
   unit?: Unit;
   packFormat?: string;
   pricePaise: number;
+  mrpPaise?: number;
+  imageUrl?: string;
+  availability?: 'available' | 'out_of_stock' | 'not_serviceable' | 'could_not_check';
   productUrl: string;
 }
 

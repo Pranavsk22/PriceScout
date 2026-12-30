@@ -1,1 +1,0 @@
-import{mt as e,o as t,pt as n}from"./format-CSz49W3_.js";import{t as r}from"./SidePanelApp-BGXTUt1K.js";var i=e(),a=n(),o=t(),s=document.getElementById(`root`);s&&a.createRoot(s).render(o.jsx(i.StrictMode,{children:o.jsx(r,{layout:`workspace`})}));

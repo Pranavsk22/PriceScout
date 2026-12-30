@@ -102,6 +102,12 @@ function hasMilkFormat(text: string, item: RequestedItem): boolean {
   );
 }
 
+function isNonPlainMilkProduct(text: string): boolean {
+  return /\b(dairy\s*milk|cadbury|chocolate|choco|silk|crackle|fruit\s*(?:and|&)\s*nut|roast\s*almond|bubbly|lickables|bikis|milkshake|shake|condensed|milkmaid|powder|biscuit|cookie|cake|candy|toffee|soap|body\s*wash|lotion|moisturiz|moisturis|cleanser|face\s*wash|buttermilk|butter\s*milk|chaas|rose\s*milk|badam\s*milk|almond\s*milk|oat\s*milk|soy\s*milk|soya\s*milk|coconut\s*milk|flavour(?:ed)?|flavor(?:ed)?)\b/.test(
+    text,
+  );
+}
+
 const DISAMBIGUATION_GROUPS: readonly DisambiguationGroup[] = [
   {
     id: 'amul-taaza-milk',
@@ -384,7 +390,7 @@ const DISAMBIGUATION_GROUPS: readonly DisambiguationGroup[] = [
     id: 'generic-milk',
     headline: 'Which brand and size of Milk did you mean?',
     reason: 'Milk prices vary a lot by brand, fat type, and Pouch vs Tetra Pack.',
-    match: (text) => /\b(milk|paal)\b/.test(text),
+    match: (text) => /\b(milk|paal)\b/.test(text) && !isNonPlainMilkProduct(text),
     isAlreadySpecific: (_text, item) => Boolean(item.brand) && hasPackSize(item),
     options: [
       {
@@ -641,7 +647,11 @@ const DISAMBIGUATION_GROUPS: readonly DisambiguationGroup[] = [
     id: 'oil',
     headline: 'Which cooking oil and pack size?',
     reason: 'Select the brand and bottle/pouch size you want to compare.',
-    match: (text) => /\b(oil|sunlite|ennai)\b/.test(text),
+    match: (text) =>
+      /\b(oil|sunlite|ennai)\b/.test(text) &&
+      !/\b(hair|baby|beard|body|essential|massage|perfume|engine|lamp|eucalyptus)\s*oil\b/.test(
+        text,
+      ),
     isAlreadySpecific: (_text, item) => Boolean(item.brand) && hasPackSize(item),
     options: [
       {
@@ -699,7 +709,8 @@ const DISAMBIGUATION_GROUPS: readonly DisambiguationGroup[] = [
     id: 'salt',
     headline: 'Which salt type and pack size?',
     reason: 'Regular iodised, low-sodium Lite, and rock salt are priced differently.',
-    match: (text) => /\b(salt|namak|uppu)\b/.test(text),
+    match: (text) =>
+      /\b(salt|namak|uppu)\b/.test(text) && !/\b(bath|epsom)\s*salt\b/.test(text),
     isAlreadySpecific: (_text, item) => Boolean(item.brand) && hasPackSize(item),
     options: [
       {
@@ -736,7 +747,9 @@ const DISAMBIGUATION_GROUPS: readonly DisambiguationGroup[] = [
     id: 'eggs',
     headline: 'Which eggs and tray count?',
     reason: 'Pick brown or white eggs and how many eggs are in one pack.',
-    match: (text) => /\b(egg|eggs|muttai)\b/.test(text),
+    match: (text) =>
+      /\b(egg|eggs|muttai)\b/.test(text) &&
+      !/\b(eggless|kinder|egg\s*roll|egg\s*noodle)\b/.test(text),
     isAlreadySpecific: (_text, item) => hasPackSize(item) && Boolean(item.variant),
     options: [
       {
@@ -839,7 +852,8 @@ const DISAMBIGUATION_GROUPS: readonly DisambiguationGroup[] = [
     id: 'curd',
     headline: 'Which Curd brand and size?',
     reason: 'Choose your preferred brand and pouch or cup weight.',
-    match: (text) => /\b(curd|dahi|thayir)\b/.test(text),
+    match: (text) =>
+      /\b(curd|dahi|thayir)\b/.test(text) && !/\b(curd\s*rice|curd\s*chilli)\b/.test(text),
     isAlreadySpecific: (_text, item) => Boolean(item.brand) && hasPackSize(item),
     options: [
       {
@@ -940,7 +954,8 @@ const DISAMBIGUATION_GROUPS: readonly DisambiguationGroup[] = [
     id: 'bread',
     headline: 'Which Bread type and size?',
     reason: 'Pick whole wheat, milk bread, or multigrain.',
-    match: (text) => /\bbread\b/.test(text),
+    match: (text) =>
+      /\bbread\b/.test(text) && !/\b(bread\s*crumb|breadcrumbs|bread\s*spread)\b/.test(text),
     isAlreadySpecific: (_text, item) => Boolean(item.brand) && hasPackSize(item),
     options: [
       {

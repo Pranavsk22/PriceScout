@@ -10,6 +10,7 @@ import {
   formatINR,
   isMatchAcceptableForPlan,
   makeChoiceKey,
+  parseGroceryLine,
   parseGroceryList,
   rankEvaluations,
   recordPurchasePatterns,
@@ -101,6 +102,11 @@ export function SidePanelApp({ layout = 'sidepanel' }: SidePanelAppProps) {
   const [liveOptionsByItemId, setLiveOptionsByItemId] = useState<
     Record<string, LiveOptionsState>
   >({});
+  const [smartLiveSearch, setSmartLiveSearch] = useState<LiveOptionsState>({
+    loading: false,
+    options: [],
+  });
+  const latestSmartQueryRef = useRef('');
   const lastRecordedHistoryRunId = useRef<string | null>(null);
 
   const reloadLocalData = useCallback(async () => {
@@ -403,6 +409,57 @@ export function SidePanelApp({ layout = 'sidepanel' }: SidePanelAppProps) {
     }));
   };
 
+  const handleLiveSearchQuery = useCallback(
+    async (rawQuery: string): Promise<void> => {
+      const trimmed = rawQuery.trim();
+      latestSmartQueryRef.current = trimmed;
+      if (trimmed.length < 3) {
+        setSmartLiveSearch({ loading: false, options: [] });
+        return;
+      }
+      const address = addresses.find((a) => a.id === selectedAddressId);
+      if (!address) {
+        setSmartLiveSearch({ loading: false, options: [] });
+        return;
+      }
+      const parsedItem = parseGroceryLine(trimmed, 0) ?? {
+        id: 'smart-search-query',
+        rawText: trimmed,
+        name: trimmed,
+        quantity: 1,
+        allowOtherBrands: false,
+        allowOtherPackSizes: false,
+      };
+      setSmartLiveSearch((prev) => ({
+        ...prev,
+        loading: true,
+        error: undefined,
+        note: undefined,
+      }));
+      const res = await sendExtensionMessage<CheckItemOptionsResponse>({
+        type: 'CHECK_ITEM_OPTIONS',
+        item: parsedItem,
+        address,
+      });
+      if (latestSmartQueryRef.current !== trimmed) return;
+      if (!res.ok || !res.data) {
+        setSmartLiveSearch({
+          loading: false,
+          options: [],
+          error: res.error ?? 'Could not fetch live store options right now.',
+        });
+        return;
+      }
+      setSmartLiveSearch({
+        loading: false,
+        storeId: res.data.storeId,
+        options: res.data.options,
+        note: res.data.note,
+      });
+    },
+    [addresses, selectedAddressId],
+  );
+
   const handleDismissGuide = async (): Promise<void> => {
     setGuideOpenOverride(false);
     const next: AppSettings = { ...settings, onboardingCompleted: true };
@@ -619,6 +676,8 @@ export function SidePanelApp({ layout = 'sidepanel' }: SidePanelAppProps) {
       onSetItemCadence={(item, days) => void handleSetItemCadence(item, days)}
       liveOptionsByItemId={liveOptionsByItemId}
       onCheckLiveOptions={(item) => void handleCheckLiveOptions(item)}
+      smartLiveSearch={smartLiveSearch}
+      onLiveSearchQuery={(q) => void handleLiveSearchQuery(q)}
       savedLists={savedLists}
       onSaveList={(name) => void handleSaveList(name)}
       onLoadList={handleLoadList}

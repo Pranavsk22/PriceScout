@@ -15,7 +15,7 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { SAMPLE_GROCERY_LISTS } from '@/adapters/fake/fixtures';
 import {
   STORE_CATALOG,
@@ -69,6 +69,8 @@ interface ListViewProps {
   onSetItemCadence: (item: RequestedItem, intervalDays: number | undefined) => void;
   liveOptionsByItemId?: Record<string, LiveOptionsState>;
   onCheckLiveOptions?: (item: RequestedItem) => void;
+  smartLiveSearch?: LiveOptionsState;
+  onLiveSearchQuery?: (query: string) => void;
   savedLists: SavedList[];
   onSaveList: (name: string) => void;
   onLoadList: (list: SavedList) => void;
@@ -113,6 +115,8 @@ export function ListView({
   onSetItemCadence,
   liveOptionsByItemId = {},
   onCheckLiveOptions,
+  smartLiveSearch,
+  onLiveSearchQuery,
   savedLists,
   onSaveList,
   onLoadList,
@@ -128,8 +132,45 @@ export function ListView({
   const [saveListName, setSaveListName] = useState('');
   const [showSaveRow, setShowSaveRow] = useState(false);
   const [pendingClarifyConfirm, setPendingClarifyConfirm] = useState(false);
+  const searchBoxRef = useRef<HTMLDivElement | null>(null);
 
   const selectedAddress = addresses.find((a) => a.id === selectedAddressId) ?? null;
+  const enabledStoreCount = Object.values(settings.stores).filter((s) =>
+    settings.simulationMode ? s.enabled : s.enabled && s.mode === 'live',
+  ).length;
+
+  // Debounced live store autocomplete so EVERY item listed in Zepto appears as you type.
+  useEffect(() => {
+    if (!onLiveSearchQuery) return;
+    const trimmed = smartQuery.trim();
+    if (trimmed.length < 3) {
+      onLiveSearchQuery('');
+      return;
+    }
+    if (!smartOpen || !selectedAddress || enabledStoreCount === 0) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      onLiveSearchQuery(trimmed);
+    }, 500);
+    return () => window.clearTimeout(timer);
+  }, [smartQuery, smartOpen, selectedAddress, enabledStoreCount, onLiveSearchQuery]);
+
+  // Close autocomplete dropdown when clicking outside.
+  useEffect(() => {
+    if (!smartOpen) return;
+    const onDocDown = (event: MouseEvent): void => {
+      if (
+        searchBoxRef.current &&
+        event.target instanceof Node &&
+        !searchBoxRef.current.contains(event.target)
+      ) {
+        setSmartOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocDown);
+    return () => document.removeEventListener('mousedown', onDocDown);
+  }, [smartOpen]);
 
   const ambiguityByItemId = useMemo(() => {
     const map = new Map<string, ReturnType<typeof detectItemAmbiguity>>();
@@ -212,6 +253,48 @@ export function ListView({
       setParseNotice('Smart list limit reached (20 items max).');
     }
 
+    setSmartQuery('');
+    setHighlightIdx(0);
+    setSmartOpen(false);
+    onLiveSearchQuery?.('');
+  };
+
+  const addLiveSearchOption = (opt: LiveItemOption): void => {
+    const packText = formatPackSize(opt.packSize, opt.unit);
+    const targetKey = makePatternKey({
+      brand: opt.brand,
+      variant: opt.variant,
+      name: opt.title,
+      packSize: opt.packSize,
+      unit: opt.unit,
+    });
+    const existing = items.find((i) => makePatternKey(i) === targetKey);
+    if (existing) {
+      const nextQty = Math.min(99, existing.quantity + 1);
+      onChangeItems(
+        items.map((i) => (i.id === existing.id ? { ...i, quantity: nextQty } : i)),
+      );
+      setParseNotice(`Increased ${opt.title} quantity to ${nextQty}.`);
+    } else if (items.length < 20) {
+      const newItem: RequestedItem = {
+        id: `item-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        rawText: [opt.title, packText].filter(Boolean).join(' '),
+        name: opt.title,
+        brand: opt.brand,
+        variant: opt.variant,
+        packSize: opt.packSize,
+        unit: opt.unit,
+        packFormat: opt.packFormat,
+        clarified: true,
+        quantity: 1,
+        allowOtherBrands: false,
+        allowOtherPackSizes: false,
+      };
+      onChangeItems([newItem, ...items]);
+      setParseNotice(`Added exact item: ${opt.title}${packText ? ` (${packText})` : ''}.`);
+    } else {
+      setParseNotice('Smart list limit reached (20 items max).');
+    }
     setSmartQuery('');
     setHighlightIdx(0);
     setSmartOpen(false);
@@ -328,9 +411,6 @@ export function ListView({
   };
 
   const validItemsCount = items.filter((i) => i.name.trim().length > 0).length;
-  const enabledStoreCount = Object.values(settings.stores).filter((s) =>
-    settings.simulationMode ? s.enabled : s.enabled && s.mode === 'live',
-  ).length;
   const canCompare =
     Boolean(selectedAddress) && validItemsCount > 0 && enabledStoreCount > 0 && !isComparing;
 
@@ -470,8 +550,8 @@ export function ListView({
           )}
         </div>
 
-        {/* As-you-type autocomplete search */}
-        <div className="relative">
+        {/* As-you-type autocomplete search (local + live Zepto catalog) */}
+        <div ref={searchBoxRef} className="relative">
           <Search
             className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400"
             aria-hidden="true"
@@ -487,21 +567,27 @@ export function ListView({
               setSmartOpen(true);
             }}
             onKeyDown={handleSmartKeyDown}
-            placeholder="Type e.g. HAT, Amul milk, Oil 1L…"
+            placeholder="Search any item on Zepto (e.g. Cadbury Dairy Milk, Lays)…"
             role="combobox"
-            aria-expanded={smartOpen && smartSuggestions.length > 0}
+            aria-expanded={
+              smartOpen &&
+              (smartSuggestions.length > 0 ||
+                Boolean(smartLiveSearch?.loading) ||
+                Boolean(smartLiveSearch?.options.length))
+            }
             aria-controls="smart-item-suggestions"
             aria-autocomplete="list"
             className="w-full rounded-xl border border-slate-300 bg-slate-50/70 py-2 pr-3 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:bg-white focus:outline-none"
           />
 
-          {smartOpen && smartSuggestions.length > 0 && (
+          {smartOpen && smartQuery.trim().length >= 2 && (
             <ul
               id="smart-item-suggestions"
               role="listbox"
               aria-label="Grocery item suggestions"
-              className="absolute right-0 left-0 z-20 mt-1 max-h-72 divide-y divide-slate-100 overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-lg"
+              className="absolute right-0 left-0 z-20 mt-1 max-h-96 divide-y divide-slate-100 overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-xl"
             >
+              {/* Instant local catalog + history matches */}
               {smartSuggestions.map((s, idx) => {
                 const isHighlighted = idx === highlightIdx;
                 const defaultMeta = formatSuggestionChipMeta(s);
@@ -532,7 +618,7 @@ export function ListView({
                           )}
                           {s.source === 'custom_parse' && (
                             <span className="rounded-full bg-slate-100 px-1.5 py-0.5 text-[9.5px] font-medium text-slate-600">
-                              Custom
+                              Add as typed
                             </span>
                           )}
                         </div>
@@ -571,6 +657,111 @@ export function ListView({
                   </li>
                 );
               })}
+
+              {/* Universal Live Zepto / Store Catalog Section */}
+              {smartQuery.trim().length >= 3 && (
+                <li className="bg-slate-50/90 px-3 py-2">
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-wide text-emerald-900">
+                      {smartLiveSearch?.loading && (
+                        <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                      )}
+                      {smartLiveSearch?.storeId
+                        ? `Live from ${STORE_CATALOG[smartLiveSearch.storeId].displayName}`
+                        : 'Live store catalog'}
+                      {smartLiveSearch && smartLiveSearch.options.length > 0 && (
+                        <span className="font-semibold text-slate-500 normal-case">
+                          ({smartLiveSearch.options.length})
+                        </span>
+                      )}
+                    </span>
+                    {onLiveSearchQuery &&
+                      selectedAddress &&
+                      enabledStoreCount > 0 &&
+                      !smartLiveSearch?.loading && (
+                        <button
+                          type="button"
+                          onClick={() => onLiveSearchQuery(smartQuery.trim())}
+                          className="text-[10px] font-semibold text-emerald-700 hover:text-emerald-900"
+                        >
+                          Search again
+                        </button>
+                      )}
+                  </div>
+
+                  {!selectedAddress || enabledStoreCount === 0 ? (
+                    <p className="text-[11px] text-slate-600">
+                      Set your delivery area and enable Zepto in Setup to see every live item.
+                    </p>
+                  ) : smartLiveSearch?.loading ? (
+                    <p className="text-[11px] text-slate-600">
+                      Fetching live variants for “{smartQuery.trim()}”…
+                    </p>
+                  ) : smartLiveSearch?.error ? (
+                    <p className="text-[11px] text-rose-700">{smartLiveSearch.error}</p>
+                  ) : smartLiveSearch?.options && smartLiveSearch.options.length > 0 ? (
+                    <div className="flex flex-col gap-1.5">
+                      {smartLiveSearch.options.map((opt, idx) => {
+                        const packLabel = formatPackSize(opt.packSize, opt.unit);
+                        const oos = opt.availability === 'out_of_stock';
+                        return (
+                          <button
+                            key={`${opt.productUrl}-${idx}`}
+                            type="button"
+                            onClick={() => addLiveSearchOption(opt)}
+                            className="ps-press flex items-center gap-2.5 rounded-xl border border-slate-200/90 bg-white px-2.5 py-2 text-left text-xs hover:border-emerald-500 hover:bg-emerald-50/40"
+                          >
+                            {opt.imageUrl ? (
+                              <img
+                                src={opt.imageUrl}
+                                alt=""
+                                loading="lazy"
+                                className="h-9 w-9 shrink-0 rounded-lg border border-slate-100 bg-white object-contain"
+                              />
+                            ) : (
+                              <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-[10px] font-bold text-slate-500">
+                                {smartLiveSearch.storeId
+                                  ? STORE_CATALOG[smartLiveSearch.storeId].shortName
+                                  : 'LIVE'}
+                              </span>
+                            )}
+                            <span className="min-w-0 flex-1">
+                              <span className="line-clamp-2 block text-[11.5px] font-semibold leading-snug text-slate-900">
+                                {opt.title}
+                              </span>
+                              <span className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] text-slate-500">
+                                {packLabel && <span>{packLabel}</span>}
+                                {opt.packFormat && (
+                                  <span className="rounded bg-slate-100 px-1 py-0.5 font-medium text-slate-700">
+                                    {opt.packFormat}
+                                  </span>
+                                )}
+                                {oos && (
+                                  <span className="rounded bg-rose-50 px-1 py-0.5 font-semibold text-rose-700">
+                                    Out of stock
+                                  </span>
+                                )}
+                              </span>
+                            </span>
+                            <span className="ps-tabular shrink-0 text-right">
+                              <span className="block text-[11.5px] font-bold text-emerald-900">
+                                {formatINR(opt.pricePaise)}
+                              </span>
+                              {opt.mrpPaise !== undefined && opt.mrpPaise > opt.pricePaise && (
+                                <span className="block text-[9.5px] text-slate-400 line-through">
+                                  {formatINR(opt.mrpPaise)}
+                                </span>
+                              )}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : smartLiveSearch?.note ? (
+                    <p className="text-[11px] text-slate-500">{smartLiveSearch.note}</p>
+                  ) : null}
+                </li>
+              )}
             </ul>
           )}
         </div>
@@ -921,6 +1112,59 @@ export function ListView({
                       </button>
                     </div>
                   )}
+
+                  {/* Always allow fetching live Zepto options for any row, even already-sized ones */}
+                  {!prompt &&
+                    onCheckLiveOptions &&
+                    selectedAddress &&
+                    enabledStoreCount > 0 &&
+                    item.name.trim().length >= 2 && (
+                      <div className="mt-1.5">
+                        <button
+                          type="button"
+                          disabled={liveState?.loading}
+                          onClick={() => onCheckLiveOptions(item)}
+                          className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-emerald-700 hover:text-emerald-900 disabled:opacity-60"
+                        >
+                          {liveState?.loading ? (
+                            <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                          ) : (
+                            <Search className="h-3 w-3" aria-hidden="true" />
+                          )}
+                          {liveState?.loading
+                            ? 'Checking live options…'
+                            : 'See live store variants'}
+                        </button>
+                        {liveState?.error && (
+                          <p className="mt-1 text-[10.5px] text-rose-700">{liveState.error}</p>
+                        )}
+                        {liveState?.note && (
+                          <p className="mt-1 text-[10.5px] text-slate-500">{liveState.note}</p>
+                        )}
+                        {liveState && liveState.options.length > 0 && (
+                          <div className="mt-1.5 flex max-h-56 flex-col gap-1 overflow-y-auto rounded-lg border border-slate-200 bg-white p-1.5">
+                            {liveState.options.map((opt, idx) => (
+                              <button
+                                key={`${opt.title}-${idx}`}
+                                type="button"
+                                onClick={() => applyLiveOption(item, opt)}
+                                className="ps-press flex items-center justify-between gap-2 rounded-md border border-slate-100 bg-slate-50/70 px-2 py-1.5 text-left text-[11px] hover:border-emerald-400 hover:bg-emerald-50/60"
+                              >
+                                <span className="min-w-0 flex-1 truncate font-medium text-slate-900">
+                                  {opt.title}
+                                  {opt.packSize && opt.unit
+                                    ? ` · ${formatPackSize(opt.packSize, opt.unit)}`
+                                    : ''}
+                                </span>
+                                <span className="ps-tabular shrink-0 font-semibold text-emerald-900">
+                                  {formatINR(opt.pricePaise)}
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
 
                   {/* Inline intelligent disambiguation card */}
                   {prompt && (

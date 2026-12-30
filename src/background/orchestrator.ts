@@ -81,6 +81,30 @@ function makeRunId(nowMs: number): string {
   return `run-${nowMs}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
+function inferPackFormatFromTitle(title: string): string | undefined {
+  const lower = title.toLowerCase();
+  if (/\b(tetra\s*pak|tetra\s*pack|tetra|homogenis|homogeniz|carton)\b/.test(lower)) {
+    return 'Tetra Pack';
+  }
+  if (/\bpouch\b/.test(lower)) return 'Pouch';
+  if (/\bspray\b/.test(lower)) return 'Spray';
+  if (/\bcream\b/.test(lower)) return 'Cream';
+  if (/\broll[\s-]?on\b/.test(lower)) return 'Roll-On';
+  if (/\brefill\b/.test(lower)) return 'Refill';
+  if (/\bbottle\b/.test(lower)) return 'Bottle';
+  if (/\bjar\b/.test(lower)) return 'Jar';
+  if (/\bcan\b/.test(lower)) return 'Can';
+  if (/\btin\b/.test(lower)) return 'Tin';
+  if (/\btub\b/.test(lower)) return 'Tub';
+  if (/\bbox\b/.test(lower)) return 'Box';
+  if (/\bsachet\b/.test(lower)) return 'Sachet';
+  if (/\bcone\b/.test(lower)) return 'Cone';
+  if (/\btube\b/.test(lower)) return 'Tube';
+  if (/\bcup\b/.test(lower)) return 'Cup';
+  if (/\bbar\b/.test(lower)) return 'Bar';
+  return undefined;
+}
+
 function finalizeRunStatus(run: RunState): RunState['status'] {
   if (run.status === 'cancelled') return 'cancelled';
   const statuses = Object.values(run.stores).map((s) => s.status);
@@ -126,6 +150,14 @@ export class ComparisonOrchestrator {
   private readonly inFlightStores = new Set<StoreId>();
   private commitChain: Promise<void> = Promise.resolve();
   private readonly queues = new Map<StoreId, StoreActionQueue>();
+  private readonly lookupSessions = new Map<
+    StoreId,
+    { adapter: StoreAdapter; pinCode: string; simulationMode: boolean }
+  >();
+  private readonly lookupCache = new Map<
+    string,
+    { ts: number; response: CheckItemOptionsResponse }
+  >();
 
   constructor(deps: OrchestratorDeps = {}) {
     this.tabTracker = deps.tabTracker ?? createChromeTabTracker();
@@ -302,6 +334,7 @@ export class ComparisonOrchestrator {
     const simulationScenario = request.simulationScenario ?? settings.simulationScenario;
 
     this.cancelRequested = false;
+    this.lookupSessions.clear();
     await this.tabTracker.closeAllOwned();
 
     const ts = this.now();
@@ -400,6 +433,7 @@ export class ComparisonOrchestrator {
 
     run.status = 'cancelled';
     run.finishedAt = this.now();
+    this.lookupSessions.clear();
     await this.tabTracker.closeAllOwned();
     await this.commit(run, logs);
     return this.activeRun;
@@ -904,13 +938,20 @@ export class ComparisonOrchestrator {
   }
 
   /**
-   * Runs a quick, read-only single-item lookup on one ready store so the user can pick
-   * the exact variant/size of an unusual item while drafting their list.
+   * Runs a quick, read-only live lookup against Zepto (or the first enabled store)
+   * using a warm, reused background session + 2-minute cache so EVERY SKU listed
+   * in Zepto (not just a hardcoded catalog) appears in the Smart List dropdown.
    */
   async checkItemOptions(
     item: RequestedItem,
     address: Address,
   ): Promise<CheckItemOptionsResponse> {
+    if (this.inFlightStores.size > 0) {
+      throw new Error(
+        'A comparison is running right now. Wait a moment and try searching live options again.',
+      );
+    }
+
     const settings = await this.loadSettings();
     const preferredOrder: StoreId[] = [
       'zepto',
@@ -926,27 +967,116 @@ export class ComparisonOrchestrator {
     });
     if (!targetStoreId) {
       throw new Error(
-        'Enable at least one grocery app in Setup before checking live options.',
+        'Enable Zepto (or another grocery app) in Setup to search every live item.',
       );
     }
 
-    const adapter = this.createAdapter(targetStoreId, {
-      simulationMode: settings.simulationMode,
-      simulationScenario: settings.simulationScenario,
-      targetPinCode: address.pinCode,
-      targetAddress: address,
-      storeMode: settings.stores[targetStoreId].mode,
-      hasMembership: settings.stores[targetStoreId].hasMembership,
-    });
+    const queryText = [item.brand, item.variant, item.name]
+      .filter(Boolean)
+      .join(' ')
+      .trim()
+      .toLowerCase();
+    const cacheKey = `${targetStoreId}|${settings.simulationMode ? 'sim' : 'live'}|${address.pinCode}|${queryText}`;
+    const cached = this.lookupCache.get(cacheKey);
+    const LOOKUP_CACHE_TTL_MS = 2 * 60 * 1000;
+    if (cached && this.now() - cached.ts < LOOKUP_CACHE_TTL_MS) {
+      return cached.response;
+    }
 
     const queue = this.getQueue(targetStoreId);
-    const listings = await queue.enqueue(() =>
-      withReadRetry(() => adapter.search(item), { delayMs: this.retryDelayMs }),
-    );
+
+    const ensureWarmAdapter = async (): Promise<StoreAdapter> => {
+      const existing = this.lookupSessions.get(targetStoreId);
+      if (
+        existing &&
+        existing.pinCode === address.pinCode &&
+        existing.simulationMode === settings.simulationMode
+      ) {
+        return existing.adapter;
+      }
+
+      const adapter = this.createAdapter(targetStoreId, {
+        simulationMode: settings.simulationMode,
+        simulationScenario: settings.simulationScenario,
+        targetPinCode: address.pinCode,
+        targetAddress: address,
+        storeMode: settings.stores[targetStoreId].mode,
+        hasMembership: settings.stores[targetStoreId].hasMembership,
+      });
+
+      // Verify delivery location once per warm (storeId, pinCode) session so prices
+      // always match the user's selected PIN code.
+      const location = await queue.enqueue(() =>
+        withReadRetry(() => adapter.getDeliveryLocation(), {
+          delayMs: this.retryDelayMs,
+        }),
+      );
+      if (location.serviceable === false) {
+        throw new Error(
+          location.mismatchReason ??
+            `${STORE_CATALOG[targetStoreId].displayName} does not deliver to PIN ${address.pinCode}.`,
+        );
+      }
+      const hasConflictingPin =
+        Boolean(location.pinCode) && location.pinCode !== address.pinCode;
+      if (!location.matchesTarget) {
+        const confirmed =
+          !hasConflictingPin &&
+          !/^(No location detected|No delivery address selected)/i.test(location.text)
+            ? await this.isLocationLabelConfirmed(
+                targetStoreId,
+                address.pinCode,
+                location.text,
+              )
+            : false;
+        if (!confirmed) {
+          throw new Error(
+            location.mismatchReason ??
+              `${STORE_CATALOG[targetStoreId].displayName} location doesn't match PIN ${address.pinCode} yet.`,
+          );
+        }
+      }
+
+      this.lookupSessions.set(targetStoreId, {
+        adapter,
+        pinCode: address.pinCode,
+        simulationMode: settings.simulationMode,
+      });
+      return adapter;
+    };
+
+    const runSearch = async (): Promise<Awaited<ReturnType<StoreAdapter['search']>>> => {
+      const adapter = await ensureWarmAdapter();
+      try {
+        return await queue.enqueue(() =>
+          withReadRetry(() => adapter.search(item), { delayMs: this.retryDelayMs }),
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '';
+        // Recover cleanly once if the user manually closed the background lookup window.
+        if (/no tab with id|was closed|invalid tab/i.test(msg)) {
+          this.lookupSessions.delete(targetStoreId);
+          const fresh = await ensureWarmAdapter();
+          return queue.enqueue(() =>
+            withReadRetry(() => fresh.search(item), { delayMs: this.retryDelayMs }),
+          );
+        }
+        throw err;
+      }
+    };
+
+    const listings = await runSearch();
 
     const seen = new Set<string>();
     const options: CheckItemOptionsResponse['options'] = [];
-    for (const listing of listings) {
+    // Show available products first while preserving the store's own relevance ranking.
+    const sorted = [...listings].sort((a, b) => {
+      const aAvail = a.availability === 'available' ? 0 : 1;
+      const bAvail = b.availability === 'available' ? 0 : 1;
+      return aAvail - bAvail;
+    });
+
+    for (const listing of sorted) {
       if (listing.availability === 'not_found') continue;
       const packKey =
         listing.packSize && listing.unit ? `${listing.packSize}${listing.unit}` : '';
@@ -954,40 +1084,23 @@ export class ComparisonOrchestrator {
       if (seen.has(key)) continue;
       seen.add(key);
 
-      const lower = listing.title.toLowerCase();
-      let packFormat: string | undefined;
-      if (/\b(tetra\s*pak|tetra\s*pack|tetra|homogenis|homogeniz|carton)\b/.test(lower)) {
-        packFormat = 'Tetra Pack';
-      } else if (/\bpouch\b/.test(lower)) {
-        packFormat = 'Pouch';
-      } else if (/\bspray\b/.test(lower)) {
-        packFormat = 'Spray';
-      } else if (/\bcream\b/.test(lower)) {
-        packFormat = 'Cream';
-      } else if (/\broll[\s-]?on\b/.test(lower)) {
-        packFormat = 'Roll-On';
-      } else if (/\brefill\b/.test(lower)) {
-        packFormat = 'Refill';
-      } else if (/\bbottle\b/.test(lower)) {
-        packFormat = 'Bottle';
-      } else if (/\bjar\b/.test(lower)) {
-        packFormat = 'Jar';
-      }
-
       options.push({
         title: listing.title,
         brand: listing.brand,
         variant: listing.variant,
         packSize: listing.packSize,
         unit: listing.unit,
-        packFormat,
+        packFormat: inferPackFormatFromTitle(listing.title),
         pricePaise: listing.pricePaise,
+        mrpPaise: listing.mrpPaise > listing.pricePaise ? listing.mrpPaise : undefined,
+        imageUrl: listing.imageUrl,
+        availability: listing.availability,
         productUrl: listing.productUrl,
       });
-      if (options.length >= 8) break;
+      if (options.length >= 20) break;
     }
 
-    return {
+    const response: CheckItemOptionsResponse = {
       storeId: targetStoreId,
       options,
       note:
@@ -995,6 +1108,16 @@ export class ComparisonOrchestrator {
           ? `No live options returned by ${STORE_CATALOG[targetStoreId].displayName} right now.`
           : undefined,
     };
+
+    if (options.length > 0) {
+      if (this.lookupCache.size >= 60) {
+        const oldestKey = this.lookupCache.keys().next().value;
+        if (oldestKey !== undefined) this.lookupCache.delete(oldestKey);
+      }
+      this.lookupCache.set(cacheKey, { ts: this.now(), response });
+    }
+
+    return response;
   }
 
   async openStoreUrl(url: string): Promise<void> {

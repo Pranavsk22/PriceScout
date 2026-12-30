@@ -4,6 +4,7 @@ import { ComparisonOrchestrator } from '@/background/orchestrator';
 import {
   ALL_STORE_IDS,
   createDefaultSettings,
+  parseGroceryLine,
   parseGroceryList,
   type Address,
   type RunLogEntry,
@@ -377,5 +378,96 @@ describe('ComparisonOrchestrator (FR-30 to FR-33, AC-01, AC-02, AC-08, AC-12)', 
     expect(run.results.filter((r) => r.storeId === 'amazon')).toHaveLength(0);
     expect(run.stores.flipkart.status).toBe('not_serviceable');
     expect(run.stores.flipkart.errorMessage).toMatch(/does not deliver/i);
+  });
+
+  it('reuses a warm lookup session and 2-minute cache for universal live Zepto suggestions', async () => {
+    const settings = createDefaultSettings();
+    settings.simulationMode = false;
+    settings.stores.zepto.enabled = true;
+    settings.stores.zepto.mode = 'live';
+    settings.stores.blinkit.enabled = false;
+    settings.stores.instamart.enabled = false;
+
+    let locationCalls = 0;
+    let searchCalls = 0;
+    let createCalls = 0;
+    const nowMs = Date.UTC(2026, 11, 30);
+
+    const orchestrator = new ComparisonOrchestrator({
+      loadSettings: async () => settings,
+      loadActiveRun: async () => null,
+      persistActiveRun: async () => undefined,
+      persistLogs: async () => undefined,
+      notifyUpdate: () => undefined,
+      tabTracker: createTestTabTracker(),
+      minActionIntervalMs: 0,
+      retryDelayMs: 0,
+      now: () => nowMs,
+      createAdapter: () => {
+        createCalls += 1;
+        return {
+          id: 'zepto',
+          getSession: async () => ({ status: 'ready', loggedIn: true }),
+          getDeliveryLocation: async () => {
+            locationCalls += 1;
+            return {
+              text: 'PIN 560038',
+              pinCode: '560038',
+              matchesTarget: true,
+            };
+          },
+          search: async (item) => {
+            searchCalls += 1;
+            return Array.from({ length: 24 }, (_, idx) => ({
+              storeId: 'zepto' as const,
+              productId: `cadbury-${item.name}-${idx}`,
+              title: `Cadbury Dairy Milk Bar ${idx + 1}`,
+              brand: 'Cadbury',
+              packSize: 50 + idx,
+              unit: 'g' as const,
+              mrpPaise: 5000 + idx * 100,
+              pricePaise: 4500 + idx * 100,
+              availability: idx === 0 ? ('out_of_stock' as const) : ('available' as const),
+              offers: [],
+              productUrl: `https://www.zepto.com/pn/cadbury-${idx}`,
+            }));
+          },
+          getFeeRules: async () => {
+            throw new Error('Unused');
+          },
+          verifyCart: async () => {
+            throw new Error('Unused');
+          },
+          productUrl: (l) => l.productUrl,
+        };
+      },
+    });
+
+    const item = parseGroceryLine('Cadbury Dairy Milk')!;
+    const first = await orchestrator.checkItemOptions(item, TEST_ADDRESS);
+    expect(first.storeId).toBe('zepto');
+    expect(first.options).toHaveLength(20);
+    // Available listings are sorted before out-of-stock ones.
+    expect(first.options[0]?.availability).toBe('available');
+    expect(first.options[0]?.packFormat).toBe('Bar');
+    expect(first.options[0]?.mrpPaise).toBeGreaterThan(first.options[0]!.pricePaise);
+    expect(createCalls).toBe(1);
+    expect(locationCalls).toBe(1);
+    expect(searchCalls).toBe(1);
+
+    // Repeating the same query within 2 minutes returns instantaneously from cache.
+    const cached = await orchestrator.checkItemOptions(item, TEST_ADDRESS);
+    expect(cached.options).toHaveLength(20);
+    expect(createCalls).toBe(1);
+    expect(locationCalls).toBe(1);
+    expect(searchCalls).toBe(1);
+
+    // Searching a second item reuses the SAME warm adapter/tab without re-checking location!
+    const secondItem = parseGroceryLine('Lays Classic')!;
+    const second = await orchestrator.checkItemOptions(secondItem, TEST_ADDRESS);
+    expect(second.options).toHaveLength(20);
+    expect(createCalls).toBe(1);
+    expect(locationCalls).toBe(1);
+    expect(searchCalls).toBe(2);
   });
 });
