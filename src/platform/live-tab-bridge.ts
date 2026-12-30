@@ -187,7 +187,11 @@ export function createChromeLiveTabBridge(tabTracker: OwnedTabTracker): LiveTabB
 
       await waitForTabComplete(opened.tabId, url);
       await delay(SPA_HYDRATE_DELAY_MS);
-      await injectStoreAgent(opened.tabId);
+      await withTimeout(
+        injectStoreAgent(opened.tabId),
+        12_000,
+        `Injecting store script for ${storeId}`,
+      );
       storeTabs.set(storeId, opened.tabId);
       return opened.tabId;
     },
@@ -198,7 +202,16 @@ export function createChromeLiveTabBridge(tabTracker: OwnedTabTracker): LiveTabB
       await chrome.tabs.update(tabId, { url });
       await donePromise;
       await delay(SPA_HYDRATE_DELAY_MS);
-      await injectStoreAgent(tabId);
+      await withTimeout(
+        injectStoreAgent(tabId),
+        12_000,
+        'Injecting store script after navigation',
+      );
+    },
+
+    resetTabs(): void {
+      storeTabs.clear();
+      movedTabIds.clear();
     },
 
     async sendCommand<T>(tabId: number, request: StoreContentRequest): Promise<T> {
@@ -210,9 +223,14 @@ export function createChromeLiveTabBridge(tabTracker: OwnedTabTracker): LiveTabB
         );
       } catch (err) {
         const msg = err instanceof Error ? err.message : '';
-        // Zepto cold-loaded /search freezes at bodyLen=0 while document.visibilityState === 'hidden'.
+        // Zepto cold-loaded pages can stall while document.visibilityState === 'hidden'.
         // Move ONLY that stalled tab ONCE into an unfocused popup window (never switches the user's active tab).
-        if (/HIDDEN_TAB_STALL/i.test(msg)) {
+        if (
+          /HIDDEN_TAB_STALL/i.test(msg) ||
+          (request.storeId === 'zepto' &&
+            request.cmd === 'PS_STORE_GET_SESSION' &&
+            /timed out/i.test(msg))
+        ) {
           await ensureBackgroundVisibleTab(tabId, movedTabIds);
           return withTimeout(
             sendStoreCommand<T>(tabId, request),

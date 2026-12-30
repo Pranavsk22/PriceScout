@@ -1,6 +1,6 @@
 # SRS: PriceScout, a Price and Delivery Comparison Agent
 
-Draft v0.2 · 23 December 2026 · Browser extension · “PriceScout” is a working name
+Draft v0.3 · 30 December 2026 · Browser extension · “PriceScout” is a working name
 
 ## 0. Decisions
 
@@ -20,7 +20,7 @@ Draft v0.2 · 23 December 2026 · Browser extension · “PriceScout” is a wor
 | # | Proposal | Why |
 | --- | --- | --- |
 | P1 | Desktop Chrome and Edge first | Chrome on phones does not run extensions |
-| P2 | For your own use, installed in developer mode, not published | Avoids store review and public-use obligations for now |
+| P2 | Pre-built ZIPs for no-code users, installed as unpacked extension (no `npm` or terminal needed) | Anyone can download, extract, and load PriceScout in minutes |
 | P3 | “Verify total” may add the winning items to your carts, only when you click it | Some fees and offers are only visible in the cart |
 | P4 | By default, split across at most 2 apps | Each extra order means another delivery to receive |
 | P5 | “Best plan” = the fastest plan costing at most INR 20 more than the cheapest | Turns “cheapest and quickest” into a clear rule |
@@ -67,9 +67,15 @@ Enter a grocery list and a delivery address, click Compare, and learn **which ap
 
 ### 2.1 In scope (v1)
 
-- A browser extension with a side panel interface.
-- A delivery address, confirmed with a pin on a map.
-- A grocery list of 1 to 20 items.
+- A browser extension with a side panel and a spacious full-tab workspace.
+- Pre-built Chrome and Edge ZIP packages so no-code users never need developer tools.
+- A calm, one-time Welcome Setup wizard (area/PIN once, all ticked stores enabled in one single permission prompt, preferences preserved across refreshes and clearing website cache/cookies).
+- Saved delivery locations with live area autocomplete (no door/flat number required).
+- An intelligent **Smart Grocery List** (1 to 20 items) with:
+  - Instant as-you-type autocomplete and typo/voice-to-text correction (e.g. `odoma` → `Odomos`).
+  - Live store catalog search for **any** product listed on supported stores (with a fast timeout so it never hangs).
+  - Inline exact-item clarification while drafting (e.g. `500 ml Pouch` vs `1 L Tetra Pack`, `100 ml Spray` vs `100 g Cream`).
+  - Automatic buying-frequency suggestions and basket cadence detection (**alternate-day**, **weekly**, **every 2 weeks**, or **monthly** shop).
 - Live checks of the six stores’ websites for serviceability, stock, price, offers, fees and ETA.
 - Product offers, multi-buy offers and automatic cart discounts.
 - The cheapest plan, the fastest plan and the best plan, including split orders.
@@ -213,7 +219,7 @@ v1 works without an AI model: rules parse the list and match products, and you c
 
 ### 5.1 Primary user
 
-An urban shopper in India who buys groceries through several apps and wants the lowest total without doing the comparison by hand.
+An everyday household shopper in India — **including older adults (60+) and non-technical, no-code users** — who buys groceries across several apps and wants clear, calm guidance on the lowest total and fastest delivery without digging through technical settings or checking every website by hand.
 
 ### 5.2 User stories
 
@@ -229,15 +235,14 @@ An urban shopper in India who buys groceries through several apps and wants the 
 
 ### 5.3 Main flow
 
-1. Open the side panel and choose your saved address.
-2. Paste or pick a grocery list and check how each line was understood.
-3. Click Compare.
-4. The extension confirms each store is using your address, then searches.
-5. Resolve any unclear matches.
-6. Read the best, cheapest and fastest plans.
-7. Optionally click Verify total, then check out in the store yourself.
+1. Download the ready-to-use ZIP for Chrome or Edge, unzip it, and load it once (no coding or terminal commands).
+2. Complete the **one-time Welcome Setup**: pick your area/PIN code and click **Save & Enable Selected Apps** (one single browser permission prompt for all ticked apps). Your choices stay saved even after browser refreshes or clearing website cache.
+3. Build your **Smart Grocery List**: type any item name (instant suggestions for everyday staples, plus fast live store options for any item such as chocolates, snacks, or home care), or paste a list. If an item could mean more than one pack or format (like Pouch vs Tetra Pack), tap the exact option right away.
+4. Click **Compare**. The status bar shows which kind of shop you are running (**alternate-day**, **weekly**, **fortnightly**, or **monthly**) alongside each store’s progress.
+5. Read the **Best**, **Cheapest**, and **Fastest** plans in plain INR totals.
+6. Optionally click **Verify total** to check real cart bills, then order directly on the store yourself.
 
-**Alternate flows:** login needed (sign in, then retry that store); store set to another address (choose the right saved address); item unavailable everywhere (shown as not covered, with suggestions).
+**Alternate flows:** login needed (sign in, then retry that store); store set to another address (auto-switched to your PIN where supported, or confirm once); item unavailable everywhere (shown as not covered, with reasons); live search slow (stops cleanly after 10 seconds with a **Search again** button instead of spinning forever).
 
 ## 6. Feature summary
 
@@ -270,20 +275,24 @@ Priority: M = must, S = should, C = could.
 | FR-04 | If they differ, select the matching saved address on the store, or ask you to. Never add or edit a store address | M |
 | FR-05 | Show the address each store actually used. Never compare results from a different delivery area | M |
 
-### 7.2 Grocery list
+### 7.2 Smart Grocery List
 
 | ID | Requirement | Pri |
 | --- | --- | --- |
-| FR-10 | Accept 1 to 20 items as pasted text or typed rows | M |
-| FR-11 | Parse each line into name, brand, variant, pack size, unit and quantity, all editable | M |
+| FR-10 | Accept 1 to 20 items via the smart search box, suggested staples, or collapsible bulk paste | M |
+| FR-11 | Parse each line into name, brand, variant, pack size, unit, pack format and quantity, all editable inside an expandable **Edit** drawer to keep each row calm and uncluttered | M |
 | FR-12 | Per item, choose whether other brands or pack sizes are acceptable (both off by default) | M |
-| FR-13 | Save lists and reuse them | S |
+| FR-13 | Save lists and reuse them locally | S |
+| FR-14 | Offer instant local autocomplete plus voice-to-text / spelling correction (e.g. `odoma` → `Odomos`, `hudson` → `Hatsun`), without misclassifying items such as `Cadbury Dairy Milk` as plain milk | M |
+| FR-15 | Search live store catalogs (preferring the fastest enabled store with a 10 s timeout and 2-minute cache) for items not in the local catalog, and allow manual **Search live** for any item | M |
+| FR-16 | Detect ambiguous items while drafting (missing size, Pouch vs Tetra Pack, Spray vs Cream) and present crisp one-tap options that lock the exact item before comparing | M |
+| FR-17 | Learn buying patterns locally (quantity and repeat interval) and automatically identify whether the current basket is an **alternate-day**, **weekly**, **every 2 weeks**, **monthly**, or **mixed** shop in the list header and status bar | S |
 
-### 7.3 Stores
+### 7.3 Stores & One-Time Setup
 
 | ID | Requirement | Pri |
 | --- | --- | --- |
-| FR-20 | Enable or disable each store; enabling shows the risk notice and requests permission for that site only | M |
+| FR-20 | Guide first-time users with a plain-English 2-step Welcome Setup that enables all ticked stores in **one** batched permission request; keep individual opt-in toggles in Options. Preferences persist in `chrome.storage.local` + IndexedDB even across browser restarts or clearing website cache/cookies | M |
 | FR-21 | Show each store as ready, login needed, wrong address, link only or failed | M |
 | FR-22 | Login happens on the store’s own page. The extension never asks for or reads passwords, OTPs or cookies | M |
 
@@ -381,14 +390,17 @@ With 6 stores, 2-store plans for 10 items need about 15,000 assignments, which i
 
 ## 9. Interface requirements
 
+Design principle: **calm, elderly-friendly, and plain English** — no jargon (avoid “MV3”, “Phase 4”, “host permission”, or “simulation fixtures”), readable typography, clear contrast, and progressive disclosure so users only see advanced controls when they tap **Edit**.
+
 | Screen | Contents |
 | --- | --- |
-| List | Address picker, list input, parsed rows, Compare button |
-| Progress | One card per store with status and actions such as Log in or Retry |
-| Confirm matches | Candidate products with image, size and price |
+| Welcome Setup | 2 calm steps (area/PIN + pre-ticked apps) with one primary button and zero technical jargon |
+| Smart List | Saved area pills, instant + live search box, up to 4 frequency suggestions, calm 1-row item cards (`− / +` qty, **Edit**, remove), basket cadence badge, and Compare button |
+| Status | Concise run summary showing PIN, item count, and **alternate-day / weekly / monthly** cadence; clean store cards showing **Retry** only when actionable |
+| Confirm matches | Candidate products with image, size, pack format, and price |
 | Results | Best, Cheapest and Fastest cards; items grouped by store; totals, fees, arrival; Verify total |
 | Item table | Every item against every store, including reasons for gaps |
-| Options | Stores, addresses, maximum stores, price tolerance, optional AI key, delete data |
+| Options | One-click enable-all button, store toggles, saved addresses, defaults, optional AI key, delete data |
 
 Example result line: **Order 1-3 from Zepto and 4-5 from Blinkit. Total INR 390 (estimated), saving INR 60 over the best single app.**
 
@@ -405,8 +417,8 @@ Example result line: **Order 1-3 from Zepto and 4-5 from Blinkit. Total INR 390 
 | NFR-07 | Security | All page data is validated and treated as untrusted; store text is never run as code or instructions |
 | NFR-08 | Security | Checkout and payment controls are never clicked, and tests enforce this |
 | NFR-09 | Privacy | Data stays in the browser. No analytics. The optional AI receives product names only |
-| NFR-10 | Usability | A first comparison within 3 minutes of logging in to stores, without instructions |
-| NFR-11 | Accessibility | Keyboard use, labelled controls and WCAG 2.1 AA contrast |
+| NFR-10 | Usability | A non-technical or 60+ user can install from the pre-built ZIP, finish one-time setup, and run a comparison within 3 minutes without terminal commands or digging through settings |
+| NFR-11 | Accessibility | Keyboard use, labelled controls, plain-English labels, low button density per row, readable sizes, and WCAG 2.1 AA contrast |
 | NFR-12 | Readability | One language, shared lint and format rules, meaningful names, no `any` |
 | NFR-13 | Maintainability | Selectors live only in each adapter’s selectors file |
 | NFR-14 | Scalability | A new store needs no change to core or results screens |
@@ -519,6 +531,10 @@ Each phase ends with a working demo. Size is relative: S, M or L.
 | AC-10 | A plan is shown | I click Verify total | Items are added to carts, the bill is read and nothing is ordered |
 | AC-11 | I confirmed a product earlier | I search it again | The same product is matched without asking, if still sold |
 | AC-12 | The service worker is stopped mid-run | It restarts | The run resumes or is clearly marked incomplete |
+| AC-13 | A new user completes Welcome Setup | They click Save & Enable Selected Apps | All ticked stores request permission in one single browser prompt, and preferences remain saved across refreshes and website cache clears |
+| AC-14 | A user enters `Amul Taaza milk` or `odoma spray` | They view the Smart List row | Inline options clarify Pouch vs Tetra Pack / Spray vs Cream and fix voice typos before comparing |
+| AC-15 | A user searches `Cadbury Dairy Milk` | The Smart List suggests options | It is never misclassified as plain milk, and live store lookup completes quickly or times out cleanly within 10 s |
+| AC-16 | A list contains mostly milk/curd vs eggs/produce vs atta/oil | List header and Status bar render | PriceScout labels it **Alternate-day shop**, **Weekly shop**, **Monthly restock**, or **mixed** automatically |
 
 ## 15. Test strategy
 

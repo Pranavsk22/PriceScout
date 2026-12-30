@@ -6,6 +6,7 @@ import {
   STORE_CATALOG,
   STORE_MEMBERSHIPS,
   createDefaultSettings,
+  detectBasketCadence,
   evaluateMatch,
   formatINR,
   isMatchAcceptableForPlan,
@@ -659,6 +660,16 @@ export function SidePanelApp({ layout = 'sidepanel' }: SidePanelAppProps) {
 
   const showGuide = !settings.onboardingCompleted || guideOpenOverride;
 
+  const basketCadence = useMemo(
+    () =>
+      detectBasketCadence(
+        run && run.items.length > 0 ? run.items : items,
+        purchasePatterns,
+        Date.now(),
+      ),
+    [run, items, purchasePatterns],
+  );
+
   const listNode = (
     <ListView
       addresses={addresses}
@@ -847,6 +858,7 @@ export function SidePanelApp({ layout = 'sidepanel' }: SidePanelAppProps) {
             {tab === 'progress' && (
               <ProgressView
                 run={run}
+                basketCadence={basketCadence}
                 wide={isWorkspace}
                 onCancel={() => void handleCancelRun()}
                 onRetryStore={(id, confirmLoc) => void handleRetryStore(id, confirmLoc)}

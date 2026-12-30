@@ -22,6 +22,7 @@ import {
   applyClarificationOption,
   computeFrequencySuggestion,
   createEmptyItem,
+  detectBasketCadence,
   detectItemAmbiguity,
   formatINR,
   formatPackSize,
@@ -132,6 +133,7 @@ export function ListView({
   const [saveListName, setSaveListName] = useState('');
   const [showSaveRow, setShowSaveRow] = useState(false);
   const [pendingClarifyConfirm, setPendingClarifyConfirm] = useState(false);
+  const [expandedItemId, setExpandedItemId] = useState<string | null>(null);
   const searchBoxRef = useRef<HTMLDivElement | null>(null);
 
   const selectedAddress = addresses.find((a) => a.id === selectedAddressId) ?? null;
@@ -139,7 +141,25 @@ export function ListView({
     settings.simulationMode ? s.enabled : s.enabled && s.mode === 'live',
   ).length;
 
-  // Debounced live store autocomplete so EVERY item listed in Zepto appears as you type.
+  const smartSuggestions = useMemo(
+    () => getSmartItemSuggestions(smartQuery, purchasePatterns, Date.now(), 6),
+    [smartQuery, purchasePatterns],
+  );
+  const hasLocalCatalogMatch = useMemo(
+    () => smartSuggestions.some((s) => s.source !== 'custom_parse'),
+    [smartSuggestions],
+  );
+  const visibleSmartSuggestions = useMemo(
+    () =>
+      hasLocalCatalogMatch
+        ? smartSuggestions.filter((s) => s.source !== 'custom_parse')
+        : smartSuggestions,
+    [smartSuggestions, hasLocalCatalogMatch],
+  );
+
+  // Auto-fetch live store variants ONLY for items not already in our instant catalog
+  // (e.g. "Cadbury Dairy Milk", "Lays"). Instant staples like "Tata Salt" stay 0 ms
+  // with a calm "Search live" link instead of an unsolicited spinner.
   useEffect(() => {
     if (!onLiveSearchQuery) return;
     const trimmed = smartQuery.trim();
@@ -147,14 +167,21 @@ export function ListView({
       onLiveSearchQuery('');
       return;
     }
-    if (!smartOpen || !selectedAddress || enabledStoreCount === 0) {
+    if (!smartOpen || !selectedAddress || enabledStoreCount === 0 || hasLocalCatalogMatch) {
       return;
     }
     const timer = window.setTimeout(() => {
       onLiveSearchQuery(trimmed);
-    }, 500);
+    }, 450);
     return () => window.clearTimeout(timer);
-  }, [smartQuery, smartOpen, selectedAddress, enabledStoreCount, onLiveSearchQuery]);
+  }, [
+    smartQuery,
+    smartOpen,
+    selectedAddress,
+    enabledStoreCount,
+    hasLocalCatalogMatch,
+    onLiveSearchQuery,
+  ]);
 
   // Close autocomplete dropdown when clicking outside.
   useEffect(() => {
@@ -185,14 +212,14 @@ export function ListView({
     [items, ambiguityByItemId],
   );
 
-  const smartSuggestions = useMemo(
-    () => getSmartItemSuggestions(smartQuery, purchasePatterns, Date.now(), 8),
-    [smartQuery, purchasePatterns],
+  const proactiveSuggestions = useMemo(
+    () => getDueAndTypicalSuggestions(purchasePatterns, Date.now(), 4),
+    [purchasePatterns],
   );
 
-  const proactiveSuggestions = useMemo(
-    () => getDueAndTypicalSuggestions(purchasePatterns, Date.now(), 6),
-    [purchasePatterns],
+  const basketCadence = useMemo(
+    () => detectBasketCadence(items, purchasePatterns, Date.now()),
+    [items, purchasePatterns],
   );
 
   const patternByKey = useMemo(() => {
@@ -305,20 +332,20 @@ export function ListView({
       event.preventDefault();
       setSmartOpen(true);
       setHighlightIdx((prev) =>
-        smartSuggestions.length > 0 ? (prev + 1) % smartSuggestions.length : 0,
+        visibleSmartSuggestions.length > 0 ? (prev + 1) % visibleSmartSuggestions.length : 0,
       );
     } else if (event.key === 'ArrowUp') {
       event.preventDefault();
       setHighlightIdx((prev) =>
-        smartSuggestions.length > 0
-          ? (prev - 1 + smartSuggestions.length) % smartSuggestions.length
+        visibleSmartSuggestions.length > 0
+          ? (prev - 1 + visibleSmartSuggestions.length) % visibleSmartSuggestions.length
           : 0,
       );
     } else if (event.key === 'Escape') {
       setSmartOpen(false);
-    } else if (event.key === 'Enter' && smartSuggestions.length > 0) {
+    } else if (event.key === 'Enter' && visibleSmartSuggestions.length > 0) {
       event.preventDefault();
-      const chosen = smartSuggestions[highlightIdx] ?? smartSuggestions[0]!;
+      const chosen = visibleSmartSuggestions[highlightIdx] ?? visibleSmartSuggestions[0]!;
       addSmartSuggestion(chosen);
     }
   };
@@ -407,7 +434,9 @@ export function ListView({
 
   const addBlankRow = (): void => {
     if (items.length >= 20) return;
-    onChangeItems([createEmptyItem(`item-${Date.now()}`), ...items]);
+    const newId = `item-${Date.now()}`;
+    onChangeItems([createEmptyItem(newId), ...items]);
+    setExpandedItemId(newId);
   };
 
   const validItemsCount = items.filter((i) => i.name.trim().length > 0).length;
@@ -588,7 +617,7 @@ export function ListView({
               className="absolute right-0 left-0 z-20 mt-1 max-h-96 divide-y divide-slate-100 overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-xl"
             >
               {/* Instant local catalog + history matches */}
-              {smartSuggestions.map((s, idx) => {
+              {visibleSmartSuggestions.map((s, idx) => {
                 const isHighlighted = idx === highlightIdx;
                 const defaultMeta = formatSuggestionChipMeta(s);
                 return (
@@ -682,20 +711,21 @@ export function ListView({
                         <button
                           type="button"
                           onClick={() => onLiveSearchQuery(smartQuery.trim())}
-                          className="text-[10px] font-semibold text-emerald-700 hover:text-emerald-900"
+                          className="text-[10.5px] font-semibold text-emerald-700 hover:text-emerald-900"
                         >
-                          Search again
+                          {smartLiveSearch?.options.length ? 'Search again' : 'Search live'}
                         </button>
                       )}
                   </div>
 
                   {!selectedAddress || enabledStoreCount === 0 ? (
                     <p className="text-[11px] text-slate-600">
-                      Set your delivery area and enable Zepto in Setup to see every live item.
+                      Set your delivery area and enable Blinkit or Zepto in Setup to see every
+                      live item.
                     </p>
                   ) : smartLiveSearch?.loading ? (
                     <p className="text-[11px] text-slate-600">
-                      Fetching live variants for “{smartQuery.trim()}”…
+                      Checking live store for “{smartQuery.trim()}”…
                     </p>
                   ) : smartLiveSearch?.error ? (
                     <p className="text-[11px] text-rose-700">{smartLiveSearch.error}</p>
@@ -759,6 +789,11 @@ export function ListView({
                     </div>
                   ) : smartLiveSearch?.note ? (
                     <p className="text-[11px] text-slate-500">{smartLiveSearch.note}</p>
+                  ) : hasLocalCatalogMatch ? (
+                    <p className="text-[11px] text-slate-500">
+                      Instant match ready above. Tap <strong>Search live</strong> to check more
+                      variants.
+                    </p>
                   ) : null}
                 </li>
               )}
@@ -938,12 +973,22 @@ export function ListView({
         )}
       </section>
 
-      {/* Structured smart list cards */}
+      {/* Structured smart list cards (calm summary by default; tap Edit for full details) */}
       <section className="ps-surface rounded-2xl p-3.5">
-        <div className="mb-2.5 flex items-center justify-between gap-2">
-          <h2 className="ps-tabular text-[12px] font-semibold text-slate-900">
-            Items <span className="font-normal text-slate-500">({items.length}/20)</span>
-          </h2>
+        <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            <h2 className="ps-tabular text-[12px] font-semibold text-slate-900">
+              Items <span className="font-normal text-slate-500">({items.length}/20)</span>
+            </h2>
+            {basketCadence && (
+              <span
+                title={basketCadence.summary}
+                className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold whitespace-nowrap text-emerald-900"
+              >
+                {basketCadence.label}
+              </span>
+            )}
+          </div>
           <button
             type="button"
             onClick={addBlankRow}
@@ -951,14 +996,13 @@ export function ListView({
             className="ps-press inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-semibold whitespace-nowrap text-emerald-700 hover:bg-emerald-50 disabled:opacity-40"
           >
             <Plus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            Add blank
+            Add item
           </button>
         </div>
 
         {items.length === 0 ? (
           <p className="rounded-xl bg-slate-50 py-4 text-center text-xs text-slate-500">
-            Type an item above (e.g. <strong>HAT</strong>) or tap a suggested staple to build
-            your smart list.
+            Search any item above or tap a suggested staple to build your list.
           </p>
         ) : (
           <ul className="flex flex-col gap-2">
@@ -967,6 +1011,17 @@ export function ListView({
               const freq = pat ? computeFrequencySuggestion(pat, Date.now()) : null;
               const prompt = ambiguityByItemId.get(item.id) ?? null;
               const liveState = liveOptionsByItemId[item.id];
+              const isExpanded = expandedItemId === item.id;
+              const titleText = [item.brand, item.name].filter(Boolean).join(' ').trim();
+              const metaParts = [
+                item.variant,
+                formatPackSize(item.packSize, item.unit) ||
+                  (item.name.trim() ? 'Size flexible' : ''),
+                item.packFormat,
+                item.allowOtherBrands ? 'Any brand' : '',
+                item.allowOtherPackSizes ? 'Any size' : '',
+                pat?.customIntervalDays ? freq?.intervalLabel : '',
+              ].filter(Boolean);
               return (
                 <li
                   key={item.id}
@@ -977,17 +1032,27 @@ export function ListView({
                       : 'border-slate-200/80 bg-[#F8F9FB]'
                   }`}
                 >
-                  <div className="flex items-center gap-1.5">
-                    <input
-                      type="text"
-                      value={item.name}
-                      onChange={(e) =>
-                        updateItem(item.id, { name: e.target.value, clarified: undefined })
-                      }
-                      placeholder="Item name"
-                      aria-label="Item name"
-                      className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-900"
-                    />
+                  {/* Calm 1-row summary: Title + Qty stepper + Edit + Remove */}
+                  <div className="flex items-center gap-2">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="truncate text-[12.5px] font-semibold text-slate-900">
+                          {titleText || 'New item'}
+                        </span>
+                        {item.clarified && !prompt && (
+                          <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-emerald-100 px-1.5 py-0.5 text-[9.5px] font-semibold text-emerald-900">
+                            <CheckCircle2 className="h-2.5 w-2.5" aria-hidden="true" />
+                            Exact
+                          </span>
+                        )}
+                      </div>
+                      {metaParts.length > 0 && (
+                        <p className="ps-tabular truncate text-[11px] text-slate-500">
+                          {metaParts.join(' · ')}
+                        </p>
+                      )}
+                    </div>
+
                     {/* Compact quantity stepper */}
                     <div className="inline-flex shrink-0 items-center rounded-lg border border-slate-200 bg-white">
                       <button
@@ -1017,6 +1082,23 @@ export function ListView({
                         <Plus className="h-3 w-3" aria-hidden="true" />
                       </button>
                     </div>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExpandedItemId((prev) => (prev === item.id ? null : item.id))
+                      }
+                      aria-label={`${isExpanded ? 'Done editing' : 'Edit'} ${item.name || 'item'}`}
+                      aria-expanded={isExpanded}
+                      className={`ps-press shrink-0 rounded-lg px-2 py-1 text-[11px] font-semibold ${
+                        isExpanded
+                          ? 'bg-emerald-700 text-white'
+                          : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      {isExpanded ? 'Done' : 'Edit'}
+                    </button>
+
                     <button
                       type="button"
                       onClick={() => removeItem(item.id)}
@@ -1027,144 +1109,192 @@ export function ListView({
                     </button>
                   </div>
 
-                  <div className="mt-1.5 grid grid-cols-4 gap-1.5">
-                    <input
-                      type="text"
-                      value={item.brand ?? ''}
-                      onChange={(e) =>
-                        updateItem(item.id, {
-                          brand: e.target.value || undefined,
-                          clarified: undefined,
-                        })
-                      }
-                      placeholder="Brand"
-                      aria-label="Brand"
-                      className="min-w-0 rounded-lg border border-slate-200/80 bg-white px-2 py-1 text-[11px]"
-                    />
-                    <input
-                      type="text"
-                      value={item.variant ?? ''}
-                      onChange={(e) =>
-                        updateItem(item.id, {
-                          variant: e.target.value || undefined,
-                          clarified: undefined,
-                        })
-                      }
-                      placeholder="Variant"
-                      aria-label="Variant"
-                      className="min-w-0 rounded-lg border border-slate-200/80 bg-white px-2 py-1 text-[11px]"
-                    />
-                    <input
-                      type="number"
-                      min={0}
-                      step="any"
-                      value={item.packSize ?? ''}
-                      onChange={(e) =>
-                        updateItem(item.id, {
-                          packSize: e.target.value
-                            ? Number.parseFloat(e.target.value)
-                            : undefined,
-                          clarified: undefined,
-                        })
-                      }
-                      placeholder="Size"
-                      aria-label="Pack size"
-                      className="ps-tabular min-w-0 rounded-lg border border-slate-200/80 bg-white px-2 py-1 text-[11px]"
-                    />
-                    <select
-                      value={item.unit ?? ''}
-                      onChange={(e) =>
-                        updateItem(item.id, {
-                          unit: (e.target.value || undefined) as Unit | undefined,
-                          clarified: undefined,
-                        })
-                      }
-                      aria-label="Unit"
-                      className="min-w-0 rounded-lg border border-slate-200/80 bg-white px-1.5 py-1 text-[11px]"
-                    >
-                      <option value="">Unit</option>
-                      {UNITS.map((u) => (
-                        <option key={u} value={u}>
-                          {u}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  {/* Exact-item badge when user already clarified */}
-                  {item.clarified && !prompt && (
-                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
-                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 font-semibold text-emerald-900">
-                        <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
-                        Exact item{item.packFormat ? ` · ${item.packFormat}` : ''}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          updateItem(item.id, {
-                            clarified: false,
-                            packFormat: undefined,
-                          })
+                  {/* Expanded controls — shown only when clicking Edit */}
+                  {isExpanded && (
+                    <div className="mt-2.5 border-t border-slate-200/70 pt-2.5">
+                      <input
+                        type="text"
+                        value={item.name}
+                        onChange={(e) =>
+                          updateItem(item.id, { name: e.target.value, clarified: undefined })
                         }
-                        className="text-[10.5px] font-medium text-slate-600 underline decoration-slate-300 underline-offset-2 hover:text-slate-900"
-                      >
-                        Change
-                      </button>
-                    </div>
-                  )}
+                        placeholder="Item name"
+                        aria-label="Item name"
+                        className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-900"
+                      />
 
-                  {/* Always allow fetching live Zepto options for any row, even already-sized ones */}
-                  {!prompt &&
-                    onCheckLiveOptions &&
-                    selectedAddress &&
-                    enabledStoreCount > 0 &&
-                    item.name.trim().length >= 2 && (
-                      <div className="mt-1.5">
-                        <button
-                          type="button"
-                          disabled={liveState?.loading}
-                          onClick={() => onCheckLiveOptions(item)}
-                          className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-emerald-700 hover:text-emerald-900 disabled:opacity-60"
+                      <div className="mt-1.5 grid grid-cols-4 gap-1.5">
+                        <input
+                          type="text"
+                          value={item.brand ?? ''}
+                          onChange={(e) =>
+                            updateItem(item.id, {
+                              brand: e.target.value || undefined,
+                              clarified: undefined,
+                            })
+                          }
+                          placeholder="Brand"
+                          aria-label="Brand"
+                          className="min-w-0 rounded-lg border border-slate-200/80 bg-white px-2 py-1 text-[11px]"
+                        />
+                        <input
+                          type="text"
+                          value={item.variant ?? ''}
+                          onChange={(e) =>
+                            updateItem(item.id, {
+                              variant: e.target.value || undefined,
+                              clarified: undefined,
+                            })
+                          }
+                          placeholder="Variant"
+                          aria-label="Variant"
+                          className="min-w-0 rounded-lg border border-slate-200/80 bg-white px-2 py-1 text-[11px]"
+                        />
+                        <input
+                          type="number"
+                          min={0}
+                          step="any"
+                          value={item.packSize ?? ''}
+                          onChange={(e) =>
+                            updateItem(item.id, {
+                              packSize: e.target.value
+                                ? Number.parseFloat(e.target.value)
+                                : undefined,
+                              clarified: undefined,
+                            })
+                          }
+                          placeholder="Size"
+                          aria-label="Pack size"
+                          className="ps-tabular min-w-0 rounded-lg border border-slate-200/80 bg-white px-2 py-1 text-[11px]"
+                        />
+                        <select
+                          value={item.unit ?? ''}
+                          onChange={(e) =>
+                            updateItem(item.id, {
+                              unit: (e.target.value || undefined) as Unit | undefined,
+                              clarified: undefined,
+                            })
+                          }
+                          aria-label="Unit"
+                          className="min-w-0 rounded-lg border border-slate-200/80 bg-white px-1.5 py-1 text-[11px]"
                         >
-                          {liveState?.loading ? (
-                            <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
-                          ) : (
-                            <Search className="h-3 w-3" aria-hidden="true" />
-                          )}
-                          {liveState?.loading
-                            ? 'Checking live options…'
-                            : 'See live store variants'}
-                        </button>
-                        {liveState?.error && (
-                          <p className="mt-1 text-[10.5px] text-rose-700">{liveState.error}</p>
-                        )}
-                        {liveState?.note && (
-                          <p className="mt-1 text-[10.5px] text-slate-500">{liveState.note}</p>
-                        )}
-                        {liveState && liveState.options.length > 0 && (
-                          <div className="mt-1.5 flex max-h-56 flex-col gap-1 overflow-y-auto rounded-lg border border-slate-200 bg-white p-1.5">
-                            {liveState.options.map((opt, idx) => (
-                              <button
-                                key={`${opt.title}-${idx}`}
-                                type="button"
-                                onClick={() => applyLiveOption(item, opt)}
-                                className="ps-press flex items-center justify-between gap-2 rounded-md border border-slate-100 bg-slate-50/70 px-2 py-1.5 text-left text-[11px] hover:border-emerald-400 hover:bg-emerald-50/60"
-                              >
-                                <span className="min-w-0 flex-1 truncate font-medium text-slate-900">
-                                  {opt.title}
-                                  {opt.packSize && opt.unit
-                                    ? ` · ${formatPackSize(opt.packSize, opt.unit)}`
-                                    : ''}
-                                </span>
-                                <span className="ps-tabular shrink-0 font-semibold text-emerald-900">
-                                  {formatINR(opt.pricePaise)}
-                                </span>
-                              </button>
-                            ))}
+                          <option value="">Unit</option>
+                          {UNITS.map((u) => (
+                            <option key={u} value={u}>
+                              {u}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
+                        <div className="flex flex-wrap gap-3">
+                          <label className="inline-flex cursor-pointer items-center gap-1.5">
+                            <input
+                              type="checkbox"
+                              checked={item.allowOtherBrands}
+                              onChange={(e) =>
+                                updateItem(item.id, { allowOtherBrands: e.target.checked })
+                              }
+                              className="h-3.5 w-3.5 rounded accent-emerald-700"
+                            />
+                            Other brands OK
+                          </label>
+                          <label className="inline-flex cursor-pointer items-center gap-1.5">
+                            <input
+                              type="checkbox"
+                              checked={item.allowOtherPackSizes}
+                              onChange={(e) =>
+                                updateItem(item.id, {
+                                  allowOtherPackSizes: e.target.checked,
+                                })
+                              }
+                              className="h-3.5 w-3.5 rounded accent-emerald-700"
+                            />
+                            Other sizes OK
+                          </label>
+                        </div>
+                        <select
+                          aria-label={`Buying frequency for ${item.name || 'item'}`}
+                          value={pat?.customIntervalDays ? String(pat.customIntervalDays) : ''}
+                          onChange={(e) =>
+                            onSetItemCadence(
+                              item,
+                              e.target.value ? Number.parseInt(e.target.value, 10) : undefined,
+                            )
+                          }
+                          title={
+                            freq
+                              ? `Current cadence: ${freq.intervalLabel} (${freq.source})`
+                              : 'Set how often you buy this item'
+                          }
+                          className="rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-medium text-slate-700"
+                        >
+                          {CADENCE_OPTIONS.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      {!prompt &&
+                        onCheckLiveOptions &&
+                        selectedAddress &&
+                        enabledStoreCount > 0 &&
+                        item.name.trim().length >= 2 && (
+                          <div className="mt-2">
+                            <button
+                              type="button"
+                              disabled={liveState?.loading}
+                              onClick={() => onCheckLiveOptions(item)}
+                              className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 hover:text-emerald-900 disabled:opacity-60"
+                            >
+                              {liveState?.loading ? (
+                                <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                              ) : (
+                                <Search className="h-3 w-3" aria-hidden="true" />
+                              )}
+                              {liveState?.loading
+                                ? 'Checking live options…'
+                                : 'See live store variants'}
+                            </button>
+                            {liveState?.error && (
+                              <p className="mt-1 text-[10.5px] text-rose-700">
+                                {liveState.error}
+                              </p>
+                            )}
+                            {liveState?.note && (
+                              <p className="mt-1 text-[10.5px] text-slate-500">
+                                {liveState.note}
+                              </p>
+                            )}
+                            {liveState && liveState.options.length > 0 && (
+                              <div className="mt-1.5 flex max-h-56 flex-col gap-1 overflow-y-auto rounded-lg border border-slate-200 bg-white p-1.5">
+                                {liveState.options.map((opt, idx) => (
+                                  <button
+                                    key={`${opt.title}-${idx}`}
+                                    type="button"
+                                    onClick={() => applyLiveOption(item, opt)}
+                                    className="ps-press flex items-center justify-between gap-2 rounded-md border border-slate-100 bg-slate-50/70 px-2 py-1.5 text-left text-[11px] hover:border-emerald-400 hover:bg-emerald-50/60"
+                                  >
+                                    <span className="min-w-0 flex-1 truncate font-medium text-slate-900">
+                                      {opt.title}
+                                      {opt.packSize && opt.unit
+                                        ? ` · ${formatPackSize(opt.packSize, opt.unit)}`
+                                        : ''}
+                                    </span>
+                                    <span className="ps-tabular shrink-0 font-semibold text-emerald-900">
+                                      {formatINR(opt.pricePaise)}
+                                    </span>
+                                  </button>
+                                ))}
+                              </div>
+                            )}
                           </div>
                         )}
-                      </div>
-                    )}
+                    </div>
+                  )}
 
                   {/* Inline intelligent disambiguation card */}
                   {prompt && (
@@ -1275,55 +1405,6 @@ export function ListView({
                       )}
                     </div>
                   )}
-
-                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
-                    <div className="flex flex-wrap gap-3">
-                      <label className="inline-flex cursor-pointer items-center gap-1.5">
-                        <input
-                          type="checkbox"
-                          checked={item.allowOtherBrands}
-                          onChange={(e) =>
-                            updateItem(item.id, { allowOtherBrands: e.target.checked })
-                          }
-                          className="h-3.5 w-3.5 rounded accent-emerald-700"
-                        />
-                        Other brands OK
-                      </label>
-                      <label className="inline-flex cursor-pointer items-center gap-1.5">
-                        <input
-                          type="checkbox"
-                          checked={item.allowOtherPackSizes}
-                          onChange={(e) =>
-                            updateItem(item.id, { allowOtherPackSizes: e.target.checked })
-                          }
-                          className="h-3.5 w-3.5 rounded accent-emerald-700"
-                        />
-                        Other sizes OK
-                      </label>
-                    </div>
-                    <select
-                      aria-label={`Buying frequency for ${item.name || 'item'}`}
-                      value={pat?.customIntervalDays ? String(pat.customIntervalDays) : ''}
-                      onChange={(e) =>
-                        onSetItemCadence(
-                          item,
-                          e.target.value ? Number.parseInt(e.target.value, 10) : undefined,
-                        )
-                      }
-                      title={
-                        freq
-                          ? `Current cadence: ${freq.intervalLabel} (${freq.source})`
-                          : 'Set how often you buy this item'
-                      }
-                      className="rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-medium text-slate-700"
-                    >
-                      {CADENCE_OPTIONS.map((opt) => (
-                        <option key={opt.value} value={opt.value}>
-                          {opt.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
                 </li>
               );
             })}

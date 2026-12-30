@@ -83,4 +83,5 @@ export interface LiveTabBridge {
   ensureStoreTab(storeId: StoreId, url: string): Promise<number>;
   navigateTab(tabId: number, url: string): Promise<void>;
   sendCommand<T>(tabId: number, request: StoreContentRequest): Promise<T>;
+  resetTabs?(): void;
 }

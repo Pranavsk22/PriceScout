@@ -1,1 +1,0 @@
-import{ht as e,mt as t,o as n}from"./format-CjRu-20D.js";import{t as r}from"./SidePanelApp-BL0YnDw6.js";var i=e(),a=t(),o=n(),s=document.getElementById(`root`);s&&a.createRoot(s).render(o.jsx(i.StrictMode,{children:o.jsx(r,{})}));

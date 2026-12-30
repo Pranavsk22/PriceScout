@@ -493,7 +493,7 @@ export async function tryAutoSelectLocation(
     }
     input = await waitForValue(
       () => document.querySelector(inputSelector) as HTMLInputElement | null,
-      2_500,
+      storeId === 'amazon' ? 3_500 : 2_500,
       200,
     );
   }
@@ -505,6 +505,7 @@ export async function tryAutoSelectLocation(
   setReactInputValue(input, '');
   await new Promise((resolve) => setTimeout(resolve, 40));
   setReactInputValue(input, targetPinCode);
+  input.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: '0' }));
   await new Promise((resolve) => setTimeout(resolve, 100));
 
   const matchEl = await waitForValue(
@@ -521,9 +522,38 @@ export async function tryAutoSelectLocation(
       if (applyBtn) {
         assertNotCheckoutAction(applyBtn);
         applyBtn.click();
-        await new Promise((resolve) => setTimeout(resolve, 600));
-        return true;
+      } else {
+        submitFormOrEnter(input);
       }
+      // Wait for Amazon's second confirmation step (#GLUXZipConfirmationValue / Done button).
+      const doneBtn = await waitForValue(
+        () => {
+          const btn = document.querySelector(
+            AMAZON_SELECTORS.locationDone,
+          ) as HTMLElement | null;
+          if (btn && (btn as HTMLButtonElement).offsetParent !== null) return btn;
+          const confirmed = cleanText(
+            document.querySelector(AMAZON_SELECTORS.locationConfirmValue)?.textContent,
+            40,
+          );
+          if (confirmed.includes(targetPinCode)) {
+            return btn ?? (document.querySelector('#GLUXConfirmClose') as HTMLElement | null);
+          }
+          return null;
+        },
+        3_000,
+        200,
+      );
+      if (doneBtn) {
+        assertNotCheckoutAction(doneBtn);
+        doneBtn.click();
+        await new Promise((resolve) => setTimeout(resolve, 900));
+      } else {
+        // Fallback: submit the PIN input directly if Apply didn't advance the modal.
+        submitFormOrEnter(input);
+        await new Promise((resolve) => setTimeout(resolve, 800));
+      }
+      return true;
     }
     if (storeId === 'flipkart') {
       submitFormOrEnter(input);
@@ -1314,20 +1344,34 @@ export async function handleGetLocation(
   if (shouldAutoSet) {
     const autoSet = await tryAutoSelectLocation(storeId, targetPinCode);
     if (autoSet) {
-      const updated = await waitForValue(() => {
-        const val = readLocationTextForStore(storeId);
-        if (!val || NO_LOCATION_SET_PATTERN.test(val)) return null;
-        if (val.includes(targetPinCode)) return val;
-        if (
-          storeId === 'zepto' &&
-          prevRawLocation &&
-          val !== prevRawLocation &&
-          !extractPinCode(val)
-        ) {
-          return val;
-        }
-        return null;
-      }, 4_500);
+      const updated = await waitForValue(
+        () => {
+          const val = readLocationTextForStore(storeId);
+          if (val && !NO_LOCATION_SET_PATTERN.test(val) && val.includes(targetPinCode)) {
+            return val;
+          }
+          if (storeId === 'amazon') {
+            const confirmVal = cleanText(
+              document.querySelector(AMAZON_SELECTORS.locationConfirmValue)?.textContent,
+              60,
+            );
+            if (confirmVal.includes(targetPinCode)) {
+              return `Deliver to ${confirmVal}`;
+            }
+          }
+          if (!val || NO_LOCATION_SET_PATTERN.test(val)) return null;
+          if (
+            storeId === 'zepto' &&
+            prevRawLocation &&
+            val !== prevRawLocation &&
+            !extractPinCode(val)
+          ) {
+            return val;
+          }
+          return null;
+        },
+        storeId === 'amazon' ? 5_500 : 4_500,
+      );
       if (updated) {
         rawLocation = updated;
         if (

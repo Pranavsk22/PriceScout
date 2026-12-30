@@ -150,6 +150,9 @@ export class ComparisonOrchestrator {
   private readonly inFlightStores = new Set<StoreId>();
   private commitChain: Promise<void> = Promise.resolve();
   private readonly queues = new Map<StoreId, StoreActionQueue>();
+  // Keep Smart List live lookups on a separate queue so a slow/timed-out autocomplete
+  // query can NEVER deadlock a subsequent Compare run's store queue (e.g. Zepto stuck on Checking login).
+  private readonly lookupQueues = new Map<StoreId, StoreActionQueue>();
   private readonly lookupSessions = new Map<
     StoreId,
     { adapter: StoreAdapter; pinCode: string; simulationMode: boolean }
@@ -194,6 +197,15 @@ export class ComparisonOrchestrator {
     if (!q) {
       q = new StoreActionQueue(this.minActionIntervalMs);
       this.queues.set(storeId, q);
+    }
+    return q;
+  }
+
+  private getLookupQueue(storeId: StoreId): StoreActionQueue {
+    let q = this.lookupQueues.get(storeId);
+    if (!q) {
+      q = new StoreActionQueue(0);
+      this.lookupQueues.set(storeId, q);
     }
     return q;
   }
@@ -335,6 +347,9 @@ export class ComparisonOrchestrator {
 
     this.cancelRequested = false;
     this.lookupSessions.clear();
+    this.lookupQueues.clear();
+    this.queues.clear();
+    this.liveBridge.resetTabs?.();
     await this.tabTracker.closeAllOwned();
 
     const ts = this.now();
@@ -434,6 +449,9 @@ export class ComparisonOrchestrator {
     run.status = 'cancelled';
     run.finishedAt = this.now();
     this.lookupSessions.clear();
+    this.lookupQueues.clear();
+    this.queues.clear();
+    this.liveBridge.resetTabs?.();
     await this.tabTracker.closeAllOwned();
     await this.commit(run, logs);
     return this.activeRun;
@@ -953,9 +971,11 @@ export class ComparisonOrchestrator {
     }
 
     const settings = await this.loadSettings();
+    // Prefer Blinkit first for live Smart List lookups because Blinkit returns cards in
+    // 2–4 seconds on desktop background tabs without Zepto's hidden-tab stall.
     const preferredOrder: StoreId[] = [
-      'zepto',
       'blinkit',
+      'zepto',
       'bigbasket',
       'flipkart',
       'instamart',
@@ -983,7 +1003,7 @@ export class ComparisonOrchestrator {
       return cached.response;
     }
 
-    const queue = this.getQueue(targetStoreId);
+    const queue = this.getLookupQueue(targetStoreId);
 
     const ensureWarmAdapter = async (): Promise<StoreAdapter> => {
       const existing = this.lookupSessions.get(targetStoreId);
@@ -1065,7 +1085,21 @@ export class ComparisonOrchestrator {
       }
     };
 
-    const listings = await runSearch();
+    const LOOKUP_TIMEOUT_MS = 10_000;
+    const listings = await Promise.race([
+      runSearch(),
+      new Promise<never>((_, reject) =>
+        setTimeout(
+          () =>
+            reject(
+              new Error(
+                `${STORE_CATALOG[targetStoreId].displayName} took too long to reply. Tap Search again or add the item directly.`,
+              ),
+            ),
+          LOOKUP_TIMEOUT_MS,
+        ),
+      ),
+    ]);
 
     const seen = new Set<string>();
     const options: CheckItemOptionsResponse['options'] = [];

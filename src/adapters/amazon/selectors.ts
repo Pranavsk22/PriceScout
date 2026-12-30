@@ -25,6 +25,9 @@ export const AMAZON_SELECTORS = {
   locationInput: '#GLUXZipUpdateInput, input[aria-label*="pincode" i]',
   locationApply:
     '#GLUXZipUpdate input[type="submit"], #GLUXZipUpdate input.a-button-input, span[data-action="glow-toaster-action"] input, #GLUXZipUpdate button',
+  locationDone:
+    'button[name="glowDoneButton"], #GLUXConfirmClose, span[data-action="GLUXConfirmAction"] input, .a-popover-footer button, .a-popover-footer input[type="submit"]',
+  locationConfirmValue: '#GLUXZipConfirmationValue',
   locationSuggestion: '#GLUXZipUpdate, [role="option"]',
   unserviceableBanner:
     '.glow-toaster, #glow-toaster-body, #search h2, main h2, .s-no-outline h2',

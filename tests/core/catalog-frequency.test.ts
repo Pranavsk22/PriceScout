@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   DAY_MS,
   computeFrequencySuggestion,
+  detectBasketCadence,
   getDueAndTypicalSuggestions,
   getSmartItemSuggestions,
   makePatternKey,
@@ -85,5 +86,40 @@ describe('smart catalog & frequency buying patterns (local-only)', () => {
       isDue: true,
       source: 'history',
     });
+  });
+
+  it('classifies baskets automatically as alternate-day, weekly, monthly, or mixed', () => {
+    const now = Date.UTC(2026, 11, 30);
+
+    const dailyItems = [
+      parseGroceryLine('Hatsun Cow Milk 500 ml')!,
+      parseGroceryLine('Hatsun Curd 500 g')!,
+    ];
+    expect(detectBasketCadence(dailyItems, [], now)?.label).toBe('Alternate-day shop');
+
+    const weeklyItems = [
+      parseGroceryLine('Brown Eggs 6 pcs')!,
+      parseGroceryLine('Onion 1 kg')!,
+      parseGroceryLine('Tomato 1 kg')!,
+    ];
+    expect(detectBasketCadence(weeklyItems, [], now)?.label).toBe('Weekly shop');
+
+    const monthlyItems = [
+      parseGroceryLine('Aashirvaad Whole Wheat Atta 5 kg')!,
+      parseGroceryLine('Fortune Sunlite Refined Oil 1 L')!,
+      parseGroceryLine('Tata Salt Iodised 1 kg')!,
+    ];
+    expect(detectBasketCadence(monthlyItems, [], now)?.label).toBe('Monthly restock');
+
+    const mixedItems = [
+      parseGroceryLine('Amul Taaza Toned Milk 1 L')!,
+      parseGroceryLine('Brown Eggs 6 pcs')!,
+      parseGroceryLine('Aashirvaad Whole Wheat Atta 5 kg')!,
+      parseGroceryLine('Fortune Sunlite Refined Oil 1 L')!,
+    ];
+    const mixed = detectBasketCadence(mixedItems, [], now);
+    expect(mixed?.kind).toBe('mixed');
+    expect(mixed?.summary).toContain('monthly');
+    expect(detectBasketCadence([], [], now)).toBeNull();
   });
 });

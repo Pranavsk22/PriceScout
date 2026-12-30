@@ -470,4 +470,66 @@ describe('ComparisonOrchestrator (FR-30 to FR-33, AC-01, AC-02, AC-08, AC-12)', 
     expect(locationCalls).toBe(1);
     expect(searchCalls).toBe(2);
   });
+
+  it('prefers Blinkit over Zepto for fast live Smart List lookups when both are enabled', async () => {
+    const settings = createDefaultSettings();
+    settings.simulationMode = false;
+    settings.stores.zepto.enabled = true;
+    settings.stores.zepto.mode = 'live';
+    settings.stores.blinkit.enabled = true;
+    settings.stores.blinkit.mode = 'live';
+    settings.stores.instamart.enabled = false;
+
+    const chosen: StoreId[] = [];
+    const orchestrator = new ComparisonOrchestrator({
+      loadSettings: async () => settings,
+      loadActiveRun: async () => null,
+      persistActiveRun: async () => undefined,
+      persistLogs: async () => undefined,
+      notifyUpdate: () => undefined,
+      tabTracker: createTestTabTracker(),
+      minActionIntervalMs: 0,
+      retryDelayMs: 0,
+      createAdapter: (storeId) => {
+        chosen.push(storeId);
+        return {
+          id: storeId,
+          getSession: async () => ({ status: 'ready', loggedIn: true }),
+          getDeliveryLocation: async () => ({
+            text: 'PIN 560038',
+            pinCode: '560038',
+            matchesTarget: true,
+          }),
+          search: async () => [
+            {
+              storeId,
+              productId: 'p-1',
+              title: 'Cadbury Dairy Milk 50 g',
+              packSize: 50,
+              unit: 'g',
+              mrpPaise: 5000,
+              pricePaise: 4500,
+              availability: 'available',
+              offers: [],
+              productUrl: 'https://blinkit.com/prn/cadbury',
+            },
+          ],
+          getFeeRules: async () => {
+            throw new Error('Unused');
+          },
+          verifyCart: async () => {
+            throw new Error('Unused');
+          },
+          productUrl: (l) => l.productUrl,
+        };
+      },
+    });
+
+    const res = await orchestrator.checkItemOptions(
+      parseGroceryLine('Cadbury Dairy Milk')!,
+      TEST_ADDRESS,
+    );
+    expect(res.storeId).toBe('blinkit');
+    expect(chosen).toEqual(['blinkit']);
+  });
 });

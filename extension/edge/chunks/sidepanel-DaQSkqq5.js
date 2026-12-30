@@ -1,0 +1,1 @@
+import{gt as e,ht as t,o as n}from"./format-CaFLOiLJ.js";import{t as r}from"./SidePanelApp-uEOFKLwk.js";var i=e(),a=t(),o=n(),s=document.getElementById(`root`);s&&a.createRoot(s).render(o.jsx(i.StrictMode,{children:o.jsx(r,{})}));

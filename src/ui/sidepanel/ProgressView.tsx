@@ -1,10 +1,17 @@
 import { AlertTriangle, ExternalLink, RotateCw, Square } from 'lucide-react';
-import { ALL_STORE_IDS, STORE_CATALOG, type RunState, type StoreId } from '@/core';
+import {
+  ALL_STORE_IDS,
+  STORE_CATALOG,
+  type BasketCadenceInsight,
+  type RunState,
+  type StoreId,
+} from '@/core';
 import { StoreBadge, StoreStatusChip } from '../components/StoreBadge';
 import { formatCount } from '../utils/format';
 
 interface ProgressViewProps {
   run: RunState | null;
+  basketCadence?: BasketCadenceInsight | null;
   wide?: boolean;
   onCancel: () => void;
   onRetryStore: (storeId: StoreId, confirmLocationMatches?: boolean) => void;
@@ -15,6 +22,7 @@ interface ProgressViewProps {
 
 export function ProgressView({
   run,
+  basketCadence = null,
   wide = false,
   onCancel,
   onRetryStore,
@@ -59,7 +67,8 @@ export function ProgressView({
             <p className="ps-tabular mt-1 text-xs text-slate-600">
               {run.address.label} ({run.address.pinCode}) ·{' '}
               {formatCount(run.items.length, 'item')}
-              {run.simulationMode ? ' · Simulated' : ''}
+              {basketCadence ? ` · ${basketCadence.label}` : ''}
+              {run.simulationMode ? ' · Sample' : ''}
             </p>
           </div>
           {isRunning && (
@@ -120,7 +129,6 @@ export function ProgressView({
             (state.status === 'failed' ||
               state.status === 'login_needed' ||
               state.status === 'wrong_address' ||
-              state.status === 'not_serviceable' ||
               state.status === 'blocked' ||
               state.status === 'cancelled');
           const showOpenStore =

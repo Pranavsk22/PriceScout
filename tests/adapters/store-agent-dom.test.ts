@@ -814,4 +814,44 @@ describe('store-agent live DOM extraction & auto-PIN tests (happy-dom)', () => {
       globalThis.fetch = originalFetch;
     }
   });
+
+  it('switches Amazon.in from PIN 600009 to 600020 via #GLUXZipUpdate Apply and Done confirmation', async () => {
+    document.body.innerHTML = `
+      <header>
+        <a id="nav-global-location-popover-link">
+          <div id="glow-ingress-block">Delivering to Chennai 600009 Update location</div>
+        </a>
+      </header>
+      <div id="amz-modal"></div>
+    `;
+
+    let doneClicked = false;
+    document
+      .getElementById('nav-global-location-popover-link')!
+      .addEventListener('click', () => {
+        document.getElementById('amz-modal')!.innerHTML = `
+          <input id="GLUXZipUpdateInput" value="600009" />
+          <span id="GLUXZipUpdate"><input type="submit" class="a-button-input" value="Apply" id="amz-apply" /></span>
+          <div id="amz-confirm"></div>
+        `;
+        document.getElementById('amz-apply')!.addEventListener('click', () => {
+          const pin = (document.getElementById('GLUXZipUpdateInput') as HTMLInputElement)
+            .value;
+          document.getElementById('amz-confirm')!.innerHTML = `
+            <span id="GLUXZipConfirmationValue">${pin}</span>
+            <button name="glowDoneButton" id="amz-done" type="button">Done</button>
+          `;
+          document.getElementById('amz-done')!.addEventListener('click', () => {
+            doneClicked = true;
+            document.getElementById('glow-ingress-block')!.textContent =
+              `Delivering to Chennai ${pin}`;
+            document.getElementById('amz-modal')!.innerHTML = '';
+          });
+        });
+      });
+
+    const loc = await handleGetLocation('amazon', '600020', 'Adyar, Chennai');
+    expect(doneClicked).toBe(true);
+    expect(loc).toMatchObject({ matchesTarget: true, pinCode: '600020' });
+  });
 });

@@ -525,3 +525,129 @@ export function formatSuggestionChipMeta(s: SmartItemSuggestion): string {
   if (s.suggestedQuantity > 1) parts.push(`×${s.suggestedQuantity}`);
   return parts.join(' ');
 }
+
+export type BasketCadenceType = 'alternate_days' | 'weekly' | 'biweekly' | 'monthly' | 'mixed';
+
+export interface BasketCadenceInsight {
+  kind: BasketCadenceType;
+  /** Short, calm pill label for headers and status bars. */
+  label: string;
+  /** Friendly plain-English sentence explaining what kind of shop this looks like. */
+  summary: string;
+  /** Typical days until the next similar shop (used for gentle reminders). */
+  suggestedIntervalDays: number;
+  counts: {
+    alternateDays: number;
+    weekly: number;
+    biweekly: number;
+    monthly: number;
+  };
+}
+
+/**
+ * Classifies a drafted grocery list or comparison run as an alternate-day, weekly,
+ * fortnightly, monthly, or mixed shop using learned/custom patterns first and built-in
+ * household replenishment defaults second.
+ */
+export function detectBasketCadence(
+  items: readonly RequestedItem[],
+  patterns: readonly ItemPurchasePattern[],
+  nowMs: number,
+): BasketCadenceInsight | null {
+  const validItems = items.filter((i) => i.name.trim().length > 0);
+  if (validItems.length === 0) return null;
+
+  const patternByKey = new Map<string, ItemPurchasePattern>();
+  for (const p of patterns) patternByKey.set(p.key, p);
+
+  const counts = { alternateDays: 0, weekly: 0, biweekly: 0, monthly: 0 };
+  const sampleDays: number[] = [];
+
+  for (const item of validItems) {
+    const pat = patternByKey.get(makePatternKey(item));
+    const typical = catalogTypicalDaysFor(item);
+    const freq = pat ? computeFrequencySuggestion(pat, nowMs, typical) : null;
+    const interval = freq?.intervalDays ?? typical;
+    if (interval === undefined) continue;
+
+    sampleDays.push(interval);
+    if (interval <= 3) counts.alternateDays += 1;
+    else if (interval <= 10) counts.weekly += 1;
+    else if (interval <= 20) counts.biweekly += 1;
+    else counts.monthly += 1;
+  }
+
+  const classified = counts.alternateDays + counts.weekly + counts.biweekly + counts.monthly;
+  if (classified === 0) return null;
+
+  const entries: Array<{ kind: Exclude<BasketCadenceType, 'mixed'>; count: number }> = [
+    { kind: 'alternate_days', count: counts.alternateDays },
+    { kind: 'weekly', count: counts.weekly },
+    { kind: 'biweekly', count: counts.biweekly },
+    { kind: 'monthly', count: counts.monthly },
+  ];
+  entries.sort((a, b) => b.count - a.count);
+  const top = entries[0]!;
+  const share = top.count / classified;
+
+  if (share >= 0.6) {
+    switch (top.kind) {
+      case 'alternate_days':
+        return {
+          kind: 'alternate_days',
+          label: 'Alternate-day shop',
+          summary: 'Mostly fresh essentials you usually top up every 2–3 days.',
+          suggestedIntervalDays: 2,
+          counts,
+        };
+      case 'weekly':
+        return {
+          kind: 'weekly',
+          label: 'Weekly shop',
+          summary: 'Mostly weekly items like eggs, bread, or produce.',
+          suggestedIntervalDays: 7,
+          counts,
+        };
+      case 'biweekly':
+        return {
+          kind: 'biweekly',
+          label: 'Every 2 weeks',
+          summary: 'Mostly fortnightly pantry refills and snacks.',
+          suggestedIntervalDays: 14,
+          counts,
+        };
+      case 'monthly':
+        return {
+          kind: 'monthly',
+          label: 'Monthly restock',
+          summary: 'Mostly monthly staples like atta, oil, dal, or home care.',
+          suggestedIntervalDays: 30,
+          counts,
+        };
+    }
+  }
+
+  const parts: string[] = [];
+  if (counts.monthly > 0) parts.push(`${counts.monthly} monthly`);
+  if (counts.biweekly > 0) parts.push(`${counts.biweekly} fortnightly`);
+  if (counts.weekly > 0) parts.push(`${counts.weekly} weekly`);
+  if (counts.alternateDays > 0) parts.push(`${counts.alternateDays} alternate-day`);
+
+  const shortTop =
+    top.kind === 'alternate_days'
+      ? 'Alternate-day & mixed'
+      : top.kind === 'weekly'
+        ? 'Weekly & mixed'
+        : top.kind === 'biweekly'
+          ? 'Fortnightly & mixed'
+          : 'Monthly & daily mix';
+
+  const shortestDays = Math.min(...sampleDays);
+  return {
+    kind: 'mixed',
+    label: shortTop,
+    summary: `Mix of ${parts.join(', ')} items.`,
+    suggestedIntervalDays: shortestDays <= 3 ? 2 : shortestDays <= 10 ? 7 : 30,
+    counts,
+  };
+}
