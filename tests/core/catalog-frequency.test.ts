@@ -1,0 +1,89 @@
+import { describe, expect, it } from 'vitest';
+import {
+  DAY_MS,
+  computeFrequencySuggestion,
+  getDueAndTypicalSuggestions,
+  getSmartItemSuggestions,
+  makePatternKey,
+  parseGroceryLine,
+  recordPurchasePatterns,
+  setCustomItemCadence,
+} from '@/core';
+
+describe('smart catalog & frequency buying patterns (local-only)', () => {
+  it('immediately suggests Hatsun products when typing "HAT"', () => {
+    const results = getSmartItemSuggestions('HAT', [], Date.now(), 8);
+    expect(results.length).toBeGreaterThanOrEqual(4);
+    expect(results[0]?.brand).toBe('Hatsun');
+    expect(results.some((r) => r.displayLabel === 'Hatsun Curd')).toBe(true);
+    expect(results.some((r) => r.displayLabel === 'Hatsun Cow Milk')).toBe(true);
+  });
+
+  it('parses custom free-text entries when not matching the built-in catalog', () => {
+    const results = getSmartItemSuggestions('Dragon Fruit 2 pcs', [], Date.now(), 8);
+    expect(results).toHaveLength(1);
+    expect(results[0]).toMatchObject({
+      name: 'Dragon Fruit',
+      packSize: 2,
+      unit: 'pc',
+      source: 'custom_parse',
+    });
+  });
+
+  it('learns alternate-day cadence and usual quantity (4 packets of milk every 2 days)', () => {
+    const milk = { ...parseGroceryLine('Hatsun Cow Milk 500 ml')!, quantity: 4 };
+    const t0 = Date.UTC(2026, 11, 20);
+    let patterns = recordPurchasePatterns([], [milk], t0);
+    // Retry within 6 hours must NOT create a duplicate interval sample.
+    patterns = recordPurchasePatterns(patterns, [milk], t0 + 60 * 60 * 1000);
+    expect(patterns[0]?.timestamps).toHaveLength(1);
+
+    // Next two alternate-day purchases
+    patterns = recordPurchasePatterns(patterns, [milk], t0 + 2 * DAY_MS);
+    patterns = recordPurchasePatterns(patterns, [milk], t0 + 4 * DAY_MS);
+
+    const freq = computeFrequencySuggestion(patterns[0]!, t0 + 6 * DAY_MS);
+    expect(freq).toMatchObject({
+      intervalDays: 2,
+      intervalLabel: 'Every 2 days',
+      suggestedQuantity: 4,
+      isDue: true,
+      source: 'learned',
+    });
+
+    // Autocomplete prioritizes learned pattern with usual Qty 4!
+    const suggestions = getSmartItemSuggestions('hat', patterns, t0 + 6 * DAY_MS);
+    const cowMilk = suggestions.find((s) => s.key === makePatternKey(milk));
+    expect(cowMilk).toMatchObject({
+      source: 'history',
+      suggestedQuantity: 4,
+      frequencyLabel: 'Every 2 days',
+      isDue: true,
+    });
+  });
+
+  it('supports explicit custom cadence (e.g. Oil once a month, Milk every 2 days)', () => {
+    const oil = parseGroceryLine('Fortune Sunlite Refined Oil 1 L')!;
+    const t0 = Date.UTC(2026, 11, 1);
+    const patterns = setCustomItemCadence([], oil, 30, t0);
+
+    const notDueYet = computeFrequencySuggestion(patterns[0]!, t0 + 10 * DAY_MS);
+    expect(notDueYet).toMatchObject({
+      intervalDays: 30,
+      intervalLabel: 'Monthly',
+      isDue: false,
+      source: 'custom',
+    });
+
+    const dueNow = computeFrequencySuggestion(patterns[0]!, t0 + 29 * DAY_MS);
+    expect(dueNow?.isDue).toBe(true);
+
+    const shelf = getDueAndTypicalSuggestions(patterns, t0 + 30 * DAY_MS, 6);
+    expect(shelf[0]).toMatchObject({
+      displayLabel: 'Fortune Refined Sunlite Oil',
+      frequencyLabel: 'Monthly',
+      isDue: true,
+      source: 'history',
+    });
+  });
+});

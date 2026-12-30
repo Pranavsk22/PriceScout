@@ -2,10 +2,12 @@ import {
   addressSchema,
   appSettingsSchema,
   createDefaultSettings,
+  itemPurchasePatternSchema,
   productChoiceSchema,
   savedListSchema,
   type Address,
   type AppSettings,
+  type ItemPurchasePattern,
   type ProductChoice,
   type RunHistoryEntry,
   type RunLogEntry,
@@ -19,6 +21,7 @@ const STORAGE_KEYS = {
   activeRun: 'ps_active_run',
   runLogs: 'ps_run_logs',
   confirmedLabels: 'ps_confirmed_labels',
+  purchasePatterns: 'ps_purchase_patterns',
 } as const;
 
 const IDB_NAME = 'pricescout-db';
@@ -176,6 +179,24 @@ export async function getAddresses(): Promise<Address[]> {
 export async function saveAddresses(addresses: readonly Address[]): Promise<void> {
   const validated = addresses.map((a) => addressSchema.parse(a));
   await kvSet(STORAGE_KEYS.addresses, validated);
+}
+
+export async function getPurchasePatterns(): Promise<ItemPurchasePattern[]> {
+  const raw = await kvGet<unknown>(STORAGE_KEYS.purchasePatterns);
+  if (!Array.isArray(raw)) return [];
+  const valid: ItemPurchasePattern[] = [];
+  for (const item of raw) {
+    const parsed = itemPurchasePatternSchema.safeParse(item);
+    if (parsed.success) valid.push(parsed.data);
+  }
+  return valid;
+}
+
+export async function savePurchasePatterns(
+  patterns: readonly ItemPurchasePattern[],
+): Promise<void> {
+  const validated = patterns.map((p) => itemPurchasePatternSchema.parse(p));
+  await kvSet(STORAGE_KEYS.purchasePatterns, validated);
 }
 
 export async function getActiveRun(): Promise<RunState | null> {

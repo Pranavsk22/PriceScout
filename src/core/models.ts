@@ -93,9 +93,14 @@ export const STORE_CATALOG: Readonly<Record<StoreId, StoreMetadata>> = {
   },
 };
 
+export type AddressTag = 'Home' | 'Work' | 'Parents' | 'Other';
+
 export interface Address {
   id: string;
   label: string;
+  tag?: AddressTag;
+  /** Optional small street/landmark hint (no door/flat number required). */
+  streetHint?: string;
   text: string;
   pinCode: string;
   lat: number;
@@ -375,6 +380,25 @@ export interface AppSettings {
   stores: Record<StoreId, StoreSettings>;
   /** Optional user-supplied AI key (never sent product prices or PII; off by default). */
   optionalAiKey?: string;
+  /** True once the user finishes or dismisses the guided first-run setup card. */
+  onboardingCompleted?: boolean;
+}
+
+/**
+ * Local-only buying frequency pattern for smart list auto-suggestions (zero backend, zero PII).
+ */
+export interface ItemPurchasePattern {
+  key: string;
+  name: string;
+  brand?: string;
+  variant?: string;
+  packSize?: number;
+  unit?: Unit;
+  lastQuantity: number;
+  quantities: number[];
+  timestamps: number[];
+  /** Explicit user-selected cadence in days (e.g. 2 = every alternate day, 30 = monthly). */
+  customIntervalDays?: number;
 }
 
 export type StoreRunStatus =

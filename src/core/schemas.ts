@@ -7,9 +7,13 @@ export const unitSchema = z.enum(['g', 'kg', 'ml', 'l', 'pc', 'pack', 'dozen']);
 
 export const paiseSchema = z.number().int().min(0);
 
+export const addressTagSchema = z.enum(['Home', 'Work', 'Parents', 'Other']);
+
 export const addressSchema = z.object({
   id: z.string().min(1),
   label: z.string().min(1).max(60),
+  tag: addressTagSchema.optional(),
+  streetHint: z.string().max(120).optional(),
   text: z.string().min(1).max(300),
   pinCode: z.string().regex(/^\d{6}$/, 'PIN code must be 6 digits'),
   lat: z.number().min(-90).max(90),
@@ -162,6 +166,20 @@ export const appSettingsSchema = z.object({
     flipkart: storeSettingsSchema,
   }),
   optionalAiKey: z.string().optional(),
+  onboardingCompleted: z.boolean().optional(),
+});
+
+export const itemPurchasePatternSchema = z.object({
+  key: z.string().min(1),
+  name: z.string().min(1).max(160),
+  brand: z.string().max(80).optional(),
+  variant: z.string().max(80).optional(),
+  packSize: z.number().positive().optional(),
+  unit: unitSchema.optional(),
+  lastQuantity: z.number().int().min(1).max(99),
+  quantities: z.array(z.number().int().min(1).max(99)).max(12),
+  timestamps: z.array(z.number()).max(12),
+  customIntervalDays: z.number().int().min(1).max(365).optional(),
 });
 
 export const productChoiceSchema = z.object({

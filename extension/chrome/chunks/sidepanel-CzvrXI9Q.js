@@ -1,0 +1,1 @@
+import{dt as e,o as t,ut as n}from"./format-CuOpxA1X.js";import{t as r}from"./SidePanelApp-D52CCZzA.js";var i=e(),a=n(),o=t(),s=document.getElementById(`root`);s&&a.createRoot(s).render(o.jsx(i.StrictMode,{children:o.jsx(r,{})}));

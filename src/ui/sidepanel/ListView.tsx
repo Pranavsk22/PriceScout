@@ -1,14 +1,36 @@
-import { BookmarkPlus, MapPin, Play, Plus, Trash2 } from 'lucide-react';
-import { useState } from 'react';
+import {
+  BookmarkPlus,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  MapPin,
+  Minus,
+  Pencil,
+  Play,
+  Plus,
+  Search,
+  Sparkles,
+  Trash2,
+} from 'lucide-react';
+import { useMemo, useState } from 'react';
 import { SAMPLE_GROCERY_LISTS } from '@/adapters/fake/fixtures';
 import {
+  computeFrequencySuggestion,
   createEmptyItem,
+  formatPackSize,
+  formatSuggestionChipMeta,
+  getDueAndTypicalSuggestions,
+  getSmartItemSuggestions,
+  makePatternKey,
   parseGroceryList,
   type Address,
   type AppSettings,
+  type ItemPurchasePattern,
+  type PackOption,
   type RequestedItem,
   type SavedList,
   type SimulationScenario,
+  type SmartItemSuggestion,
   type Unit,
 } from '@/core';
 import { formatCount } from '../utils/format';
@@ -18,12 +40,15 @@ interface ListViewProps {
   selectedAddressId: string | null;
   onSelectAddress: (id: string) => void;
   onAddAddress: () => void;
+  onEditAddress: (address: Address) => void;
   settings: AppSettings;
   onChangeScenario: (scenario: SimulationScenario) => void;
   rawText: string;
   onChangeRawText: (text: string) => void;
   items: RequestedItem[];
   onChangeItems: (items: RequestedItem[]) => void;
+  purchasePatterns: ItemPurchasePattern[];
+  onSetItemCadence: (item: RequestedItem, intervalDays: number | undefined) => void;
   savedLists: SavedList[];
   onSaveList: (name: string) => void;
   onLoadList: (list: SavedList) => void;
@@ -33,6 +58,16 @@ interface ListViewProps {
 }
 
 const UNITS: readonly Unit[] = ['g', 'kg', 'ml', 'l', 'pc', 'pack', 'dozen'];
+
+const CADENCE_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
+  { value: '', label: 'Repeat: off' },
+  { value: '1', label: 'Daily' },
+  { value: '2', label: 'Every 2 days' },
+  { value: '3', label: 'Every 3 days' },
+  { value: '7', label: 'Weekly' },
+  { value: '14', label: 'Every 2 wks' },
+  { value: '30', label: 'Monthly' },
+];
 
 const SCENARIO_PILLS: readonly (readonly [SimulationScenario, string])[] = [
   ['default', 'Grocery basket'],
@@ -47,12 +82,15 @@ export function ListView({
   selectedAddressId,
   onSelectAddress,
   onAddAddress,
+  onEditAddress,
   settings,
   onChangeScenario,
   rawText,
   onChangeRawText,
   items,
   onChangeItems,
+  purchasePatterns,
+  onSetItemCadence,
   savedLists,
   onSaveList,
   onLoadList,
@@ -60,11 +98,111 @@ export function ListView({
   isComparing,
   isWorkspace = false,
 }: ListViewProps) {
+  const [smartQuery, setSmartQuery] = useState('');
+  const [highlightIdx, setHighlightIdx] = useState(0);
+  const [smartOpen, setSmartOpen] = useState(false);
+  const [showBulkPaste, setShowBulkPaste] = useState(false);
   const [parseNotice, setParseNotice] = useState<string | null>(null);
   const [saveListName, setSaveListName] = useState('');
   const [showSaveRow, setShowSaveRow] = useState(false);
 
   const selectedAddress = addresses.find((a) => a.id === selectedAddressId) ?? null;
+
+  const smartSuggestions = useMemo(
+    () => getSmartItemSuggestions(smartQuery, purchasePatterns, Date.now(), 8),
+    [smartQuery, purchasePatterns],
+  );
+
+  const proactiveSuggestions = useMemo(
+    () => getDueAndTypicalSuggestions(purchasePatterns, Date.now(), 6),
+    [purchasePatterns],
+  );
+
+  const patternByKey = useMemo(() => {
+    const map = new Map<string, ItemPurchasePattern>();
+    for (const p of purchasePatterns) map.set(p.key, p);
+    return map;
+  }, [purchasePatterns]);
+
+  const addSmartSuggestion = (
+    suggestion: SmartItemSuggestion,
+    packOverride?: PackOption,
+  ): void => {
+    const chosenPackSize = packOverride?.packSize ?? suggestion.packSize;
+    const chosenUnit = packOverride?.unit ?? suggestion.unit;
+    const targetKey = makePatternKey({
+      brand: suggestion.brand,
+      variant: suggestion.variant,
+      name: suggestion.name,
+      packSize: chosenPackSize,
+      unit: chosenUnit,
+    });
+
+    const existing = items.find((i) => makePatternKey(i) === targetKey);
+    if (existing) {
+      const nextQty = Math.min(99, existing.quantity + suggestion.suggestedQuantity);
+      onChangeItems(
+        items.map((i) => (i.id === existing.id ? { ...i, quantity: nextQty } : i)),
+      );
+      setParseNotice(`Increased ${suggestion.displayLabel} quantity to ${nextQty}.`);
+    } else if (items.length < 20) {
+      const packText = formatPackSize(chosenPackSize, chosenUnit);
+      const rawLine = [
+        suggestion.brand,
+        suggestion.variant,
+        suggestion.name,
+        packText,
+        suggestion.suggestedQuantity > 1 ? `x ${suggestion.suggestedQuantity}` : undefined,
+      ]
+        .filter(Boolean)
+        .join(' ');
+      const newItem: RequestedItem = {
+        id: `item-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        rawText: rawLine,
+        name: suggestion.name,
+        brand: suggestion.brand,
+        variant: suggestion.variant,
+        packSize: chosenPackSize,
+        unit: chosenUnit,
+        quantity: suggestion.suggestedQuantity,
+        allowOtherBrands: false,
+        allowOtherPackSizes: false,
+      };
+      onChangeItems([newItem, ...items]);
+      setParseNotice(
+        `Added ${suggestion.displayLabel}${packText ? ` (${packText})` : ''} × ${suggestion.suggestedQuantity}.`,
+      );
+    } else {
+      setParseNotice('Smart list limit reached (20 items max).');
+    }
+
+    setSmartQuery('');
+    setHighlightIdx(0);
+    setSmartOpen(false);
+  };
+
+  const handleSmartKeyDown = (event: React.KeyboardEvent<HTMLInputElement>): void => {
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      setSmartOpen(true);
+      setHighlightIdx((prev) =>
+        smartSuggestions.length > 0 ? (prev + 1) % smartSuggestions.length : 0,
+      );
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      setHighlightIdx((prev) =>
+        smartSuggestions.length > 0
+          ? (prev - 1 + smartSuggestions.length) % smartSuggestions.length
+          : 0,
+      );
+    } else if (event.key === 'Escape') {
+      setSmartOpen(false);
+    } else if (event.key === 'Enter' && smartSuggestions.length > 0) {
+      event.preventDefault();
+      const chosen = smartSuggestions[highlightIdx] ?? smartSuggestions[0]!;
+      addSmartSuggestion(chosen);
+    }
+  };
 
   const handleParse = (): void => {
     const { items: parsed, truncatedCount } = parseGroceryList(rawText, 20);
@@ -103,32 +241,31 @@ export function ListView({
 
   const addBlankRow = (): void => {
     if (items.length >= 20) return;
-    onChangeItems([...items, createEmptyItem(`item-${Date.now()}`)]);
+    onChangeItems([createEmptyItem(`item-${Date.now()}`), ...items]);
   };
 
   const validItemsCount = items.filter((i) => i.name.trim().length > 0).length;
-  const enabledStoreCount = Object.values(settings.stores).filter((s) => s.enabled).length;
+  const enabledStoreCount = Object.values(settings.stores).filter((s) =>
+    settings.simulationMode ? s.enabled : s.enabled && s.mode === 'live',
+  ).length;
   const canCompare =
     Boolean(selectedAddress) && validItemsCount > 0 && enabledStoreCount > 0 && !isComparing;
 
   return (
     <div className="ps-view-enter flex flex-col gap-3">
-      {/* Delivery address */}
+      {/* Saved delivery locations */}
       <section className="ps-surface rounded-2xl p-3.5">
         <div className="mb-2 flex items-center justify-between gap-2">
-          <label
-            htmlFor="delivery-address-select"
-            className="flex min-w-0 items-center gap-1.5 text-[12px] font-semibold text-slate-900"
-          >
+          <span className="flex min-w-0 items-center gap-1.5 text-[12px] font-semibold text-slate-900">
             <MapPin className="h-3.5 w-3.5 shrink-0 text-emerald-700" aria-hidden="true" />
-            <span className="truncate">Delivery address</span>
-          </label>
+            <span className="truncate">Delivery location</span>
+          </span>
           <button
             type="button"
             onClick={onAddAddress}
             className="ps-press shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-semibold whitespace-nowrap text-emerald-700 hover:bg-emerald-50 hover:text-emerald-900"
           >
-            + Add / Pin
+            + Add location
           </button>
         </div>
 
@@ -139,26 +276,46 @@ export function ListView({
             className="ps-press flex w-full items-center justify-center gap-1.5 rounded-xl border border-dashed border-slate-300 bg-slate-50/80 px-3 py-2.5 text-xs font-medium text-slate-700 hover:border-emerald-400 hover:bg-emerald-50/40"
           >
             <MapPin className="h-3.5 w-3.5 shrink-0 text-emerald-700" aria-hidden="true" />
-            Add PIN code, use location, or drop a map pin
+            Search area, street, or PIN code
           </button>
         ) : (
-          <div className="flex flex-col gap-1.5">
-            <select
-              id="delivery-address-select"
-              value={selectedAddressId ?? ''}
-              onChange={(e) => onSelectAddress(e.target.value)}
-              className="ps-tabular w-full rounded-xl border border-slate-200 bg-slate-50/80 px-2.5 py-2 text-xs font-medium text-slate-900"
-            >
-              {addresses.map((addr) => (
-                <option key={addr.id} value={addr.id}>
-                  {addr.label} — {addr.pinCode}
-                </option>
-              ))}
-            </select>
+          <div className="flex flex-col gap-2">
+            <div className="flex flex-wrap gap-1.5">
+              {addresses.map((addr) => {
+                const active = addr.id === selectedAddressId;
+                return (
+                  <button
+                    key={addr.id}
+                    type="button"
+                    onClick={() => onSelectAddress(addr.id)}
+                    className={`ps-press ps-tabular rounded-full border px-2.5 py-1 text-[11px] font-medium whitespace-nowrap ${
+                      active
+                        ? 'border-emerald-700 bg-emerald-700 text-white shadow-2xs'
+                        : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    {addr.label} · {addr.pinCode}
+                  </button>
+                );
+              })}
+            </div>
             {selectedAddress && (
-              <p className="truncate text-[11px] text-slate-500" title={selectedAddress.text}>
-                {selectedAddress.text}
-              </p>
+              <div className="flex items-start justify-between gap-2 rounded-xl bg-slate-50/80 px-2.5 py-1.5">
+                <p
+                  className="line-clamp-2 min-w-0 text-[11px] leading-snug text-slate-600"
+                  title={selectedAddress.text}
+                >
+                  {selectedAddress.text}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => onEditAddress(selectedAddress)}
+                  aria-label={`Edit ${selectedAddress.label}`}
+                  className="ps-press shrink-0 rounded-md p-1 text-slate-500 hover:bg-white hover:text-slate-900"
+                >
+                  <Pencil className="h-3 w-3" aria-hidden="true" />
+                </button>
+              </div>
             )}
           </div>
         )}
@@ -169,7 +326,7 @@ export function ListView({
         <section className="rounded-2xl border border-sky-200/80 bg-sky-50/75 p-3">
           <div className="mb-2 flex items-center justify-between gap-2">
             <span className="ps-micro-label text-[10px] font-bold uppercase text-sky-900">
-              Simulation Mode
+              Sample Mode
             </span>
             <span className="shrink-0 text-[10px] font-medium whitespace-nowrap text-sky-800">
               No live stores hit
@@ -197,14 +354,15 @@ export function ListView({
         </section>
       )}
 
-      {/* Grocery list input */}
+      {/* Smart Grocery List Add Box */}
       <section className="ps-surface rounded-2xl p-3.5">
         <div className="mb-2 flex items-center justify-between gap-2">
           <label
-            htmlFor="grocery-list-input"
-            className="text-[12px] font-semibold text-slate-900"
+            htmlFor="smart-item-search"
+            className="flex items-center gap-1.5 text-[12px] font-semibold text-slate-900"
           >
-            Grocery list
+            <Sparkles className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
+            Smart grocery list
           </label>
           {savedLists.length > 0 && (
             <select
@@ -215,10 +373,10 @@ export function ListView({
                 if (chosen) onLoadList(chosen);
                 e.target.value = '';
               }}
-              className="max-w-[148px] rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-700"
+              className="max-w-[140px] rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-700"
             >
               <option value="" disabled>
-                Load saved list…
+                Load saved…
               </option>
               {savedLists.map((list) => (
                 <option key={list.id} value={list.id}>
@@ -229,64 +387,229 @@ export function ListView({
           )}
         </div>
 
-        <textarea
-          id="grocery-list-input"
-          rows={6}
-          value={rawText}
-          onChange={(e) => onChangeRawText(e.target.value)}
-          placeholder={
-            'Amul Taaza Toned Milk 1L\nAashirvaad Atta 5 kg\nMaggi Noodles 280g x 3'
-          }
-          className="w-full resize-y rounded-xl border border-slate-200 bg-slate-50/60 px-3 py-2 text-xs leading-relaxed text-slate-900 placeholder:text-slate-400"
-        />
+        {/* As-you-type autocomplete search */}
+        <div className="relative">
+          <Search
+            className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400"
+            aria-hidden="true"
+          />
+          <input
+            id="smart-item-search"
+            type="text"
+            value={smartQuery}
+            onFocus={() => setSmartOpen(true)}
+            onChange={(e) => {
+              setSmartQuery(e.target.value);
+              setHighlightIdx(0);
+              setSmartOpen(true);
+            }}
+            onKeyDown={handleSmartKeyDown}
+            placeholder="Type e.g. HAT, Amul milk, Oil 1L…"
+            role="combobox"
+            aria-expanded={smartOpen && smartSuggestions.length > 0}
+            aria-controls="smart-item-suggestions"
+            aria-autocomplete="list"
+            className="w-full rounded-xl border border-slate-300 bg-slate-50/70 py-2 pr-3 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:bg-white focus:outline-none"
+          />
 
-        <div className="mt-2.5 flex items-center justify-between gap-2">
-          <button
-            type="button"
-            onClick={handleParse}
-            className="ps-press rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 shadow-2xs hover:bg-slate-50"
-          >
-            Parse list
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowSaveRow((prev) => !prev)}
-            disabled={validItemsCount === 0}
-            className="ps-press inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-40"
-          >
-            <BookmarkPlus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            Save list
-          </button>
+          {smartOpen && smartSuggestions.length > 0 && (
+            <ul
+              id="smart-item-suggestions"
+              role="listbox"
+              aria-label="Grocery item suggestions"
+              className="absolute right-0 left-0 z-20 mt-1 max-h-72 divide-y divide-slate-100 overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-lg"
+            >
+              {smartSuggestions.map((s, idx) => {
+                const isHighlighted = idx === highlightIdx;
+                const defaultMeta = formatSuggestionChipMeta(s);
+                return (
+                  <li
+                    key={s.key}
+                    role="option"
+                    aria-selected={isHighlighted}
+                    className={`px-3 py-2 text-xs ${
+                      isHighlighted ? 'bg-emerald-50/75' : 'hover:bg-slate-50'
+                    }`}
+                    onMouseEnter={() => setHighlightIdx(idx)}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => addSmartSuggestion(s)}
+                        className="min-w-0 flex-1 text-left"
+                      >
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-semibold text-slate-900">
+                            {s.displayLabel}
+                          </span>
+                          {s.source === 'history' && (
+                            <span className="rounded-full bg-emerald-100 px-1.5 py-0.5 text-[9.5px] font-semibold text-emerald-900">
+                              Frequent
+                            </span>
+                          )}
+                          {s.source === 'custom_parse' && (
+                            <span className="rounded-full bg-slate-100 px-1.5 py-0.5 text-[9.5px] font-medium text-slate-600">
+                              Custom
+                            </span>
+                          )}
+                        </div>
+                        <p className="ps-tabular mt-0.5 text-[10.5px] text-slate-500">
+                          {[defaultMeta || 'Size flexible', s.frequencyLabel, s.dueLabel]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </p>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => addSmartSuggestion(s)}
+                        className="ps-press shrink-0 rounded-lg bg-emerald-700 px-2 py-1 text-[10px] font-semibold text-white hover:bg-emerald-800"
+                      >
+                        + Add
+                      </button>
+                    </div>
+                    {s.commonPacks.length > 1 && (
+                      <div className="mt-1.5 flex flex-wrap gap-1">
+                        {s.commonPacks.map((opt) => {
+                          const pLabel = formatPackSize(opt.packSize, opt.unit);
+                          if (!pLabel) return null;
+                          return (
+                            <button
+                              key={pLabel}
+                              type="button"
+                              onClick={() => addSmartSuggestion(s, opt)}
+                              className="ps-tabular rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-medium text-slate-700 hover:border-emerald-400 hover:bg-emerald-50"
+                            >
+                              + {pLabel}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
         </div>
 
-        {showSaveRow && (
-          <div className="mt-2 flex gap-1.5">
-            <input
-              type="text"
-              value={saveListName}
-              onChange={(e) => setSaveListName(e.target.value)}
-              placeholder="Weekly essentials"
-              aria-label="List name"
-              className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
-            />
-            <button
-              type="button"
-              onClick={() => {
-                const name = saveListName.trim();
-                if (!name) return;
-                onSaveList(name);
-                setSaveListName('');
-                setShowSaveRow(false);
-              }}
-              className="ps-press shrink-0 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
-            >
-              Save
-            </button>
+        {/* Frequency-based "Suggested for you" shelf */}
+        {proactiveSuggestions.length > 0 && (
+          <div className="mt-2.5">
+            <div className="mb-1 flex items-center gap-1 text-[10.5px] font-medium text-slate-500">
+              <Clock className="h-3 w-3 text-emerald-700" aria-hidden="true" />
+              Suggested based on frequency
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {proactiveSuggestions.map((s) => {
+                const meta = formatSuggestionChipMeta(s);
+                return (
+                  <button
+                    key={s.key}
+                    type="button"
+                    onClick={() => addSmartSuggestion(s)}
+                    title={
+                      [s.frequencyLabel, s.dueLabel].filter(Boolean).join(' · ') ||
+                      'Tap to add'
+                    }
+                    className={`ps-press ps-tabular rounded-full border px-2 py-1 text-[10.5px] font-medium whitespace-nowrap ${
+                      s.isDue
+                        ? 'border-amber-300 bg-amber-50 text-amber-950 hover:bg-amber-100'
+                        : s.source === 'history'
+                          ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900 hover:bg-emerald-100'
+                          : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    + {s.displayLabel}
+                    {meta ? ` · ${meta}` : ''}
+                    {s.frequencyLabel ? (
+                      <span className="ml-1 text-[9.5px] opacity-75">
+                        ({s.isDue && s.dueLabel ? s.dueLabel : s.frequencyLabel})
+                      </span>
+                    ) : null}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         )}
 
+        {/* Collapsible bulk paste drawer */}
+        <div className="mt-2.5 border-t border-slate-100 pt-2">
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setShowBulkPaste((prev) => !prev)}
+              className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-600 hover:text-slate-900"
+            >
+              {showBulkPaste ? (
+                <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              Paste bulk list
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowSaveRow((prev) => !prev)}
+              disabled={validItemsCount === 0}
+              className="ps-press inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-40"
+            >
+              <BookmarkPlus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              Save list
+            </button>
+          </div>
+
+          {showBulkPaste && (
+            <div className="mt-2">
+              <textarea
+                id="grocery-list-input"
+                rows={4}
+                value={rawText}
+                onChange={(e) => onChangeRawText(e.target.value)}
+                placeholder={
+                  'Amul Taaza Toned Milk 1L\nAashirvaad Atta 5 kg\nMaggi Noodles 280g x 3'
+                }
+                className="w-full resize-y rounded-xl border border-slate-200 bg-slate-50/60 px-3 py-2 text-xs leading-relaxed text-slate-900 placeholder:text-slate-400"
+              />
+              <button
+                type="button"
+                onClick={handleParse}
+                className="ps-press mt-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 shadow-2xs hover:bg-slate-50"
+              >
+                Parse &amp; replace items
+              </button>
+            </div>
+          )}
+
+          {showSaveRow && (
+            <div className="mt-2 flex gap-1.5">
+              <input
+                type="text"
+                value={saveListName}
+                onChange={(e) => setSaveListName(e.target.value)}
+                placeholder="Weekly essentials"
+                aria-label="List name"
+                className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  const name = saveListName.trim();
+                  if (!name) return;
+                  onSaveList(name);
+                  setSaveListName('');
+                  setShowSaveRow(false);
+                }}
+                className="ps-press shrink-0 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
+              >
+                Save
+              </button>
+            </div>
+          )}
+        </div>
+
         {parseNotice && (
-          <p className="mt-2 text-[11px] leading-snug text-slate-600">{parseNotice}</p>
+          <p className="mt-2 text-[11px] leading-snug text-emerald-800">{parseNotice}</p>
         )}
 
         {isWorkspace && (
@@ -306,7 +629,7 @@ export function ListView({
         )}
       </section>
 
-      {/* Editable parsed rows */}
+      {/* Structured smart list cards */}
       <section className="ps-surface rounded-2xl p-3.5">
         <div className="mb-2.5 flex items-center justify-between gap-2">
           <h2 className="ps-tabular text-[12px] font-semibold text-slate-900">
@@ -319,136 +642,180 @@ export function ListView({
             className="ps-press inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-semibold whitespace-nowrap text-emerald-700 hover:bg-emerald-50 disabled:opacity-40"
           >
             <Plus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            Add row
+            Add blank
           </button>
         </div>
 
         {items.length === 0 ? (
           <p className="rounded-xl bg-slate-50 py-4 text-center text-xs text-slate-500">
-            Paste items above and click Parse list, or add a row manually.
+            Type an item above (e.g. <strong>HAT</strong>) or tap a suggested staple to build
+            your smart list.
           </p>
         ) : (
           <ul className="flex flex-col gap-2">
-            {items.map((item) => (
-              <li
-                key={item.id}
-                className="rounded-xl border border-slate-200/80 bg-[#F8F9FB] p-2.5"
-              >
-                <div className="flex items-start gap-1.5">
-                  <input
-                    type="text"
-                    value={item.name}
-                    onChange={(e) => updateItem(item.id, { name: e.target.value })}
-                    placeholder="Item name"
-                    aria-label="Item name"
-                    className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-900"
-                  />
-                  <input
-                    type="number"
-                    min={1}
-                    max={99}
-                    value={item.quantity}
-                    onChange={(e) =>
-                      updateItem(item.id, {
-                        quantity: Math.max(1, Number.parseInt(e.target.value, 10) || 1),
-                      })
-                    }
-                    aria-label={`Quantity for ${item.name || 'item'}`}
-                    className="ps-tabular w-12 shrink-0 rounded-lg border border-slate-200 bg-white px-1.5 py-1 text-center text-xs font-medium"
-                    title="Quantity"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => removeItem(item.id)}
-                    aria-label={`Remove ${item.name || 'item'}`}
-                    className="ps-press shrink-0 rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-700"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  </button>
-                </div>
-
-                <div className="mt-1.5 grid grid-cols-4 gap-1.5">
-                  <input
-                    type="text"
-                    value={item.brand ?? ''}
-                    onChange={(e) =>
-                      updateItem(item.id, { brand: e.target.value || undefined })
-                    }
-                    placeholder="Brand"
-                    aria-label="Brand"
-                    className="min-w-0 rounded-lg border border-slate-200/80 bg-white px-2 py-1 text-[11px]"
-                  />
-                  <input
-                    type="text"
-                    value={item.variant ?? ''}
-                    onChange={(e) =>
-                      updateItem(item.id, { variant: e.target.value || undefined })
-                    }
-                    placeholder="Variant"
-                    aria-label="Variant"
-                    className="min-w-0 rounded-lg border border-slate-200/80 bg-white px-2 py-1 text-[11px]"
-                  />
-                  <input
-                    type="number"
-                    min={0}
-                    step="any"
-                    value={item.packSize ?? ''}
-                    onChange={(e) =>
-                      updateItem(item.id, {
-                        packSize: e.target.value
-                          ? Number.parseFloat(e.target.value)
-                          : undefined,
-                      })
-                    }
-                    placeholder="Size"
-                    aria-label="Pack size"
-                    className="ps-tabular min-w-0 rounded-lg border border-slate-200/80 bg-white px-2 py-1 text-[11px]"
-                  />
-                  <select
-                    value={item.unit ?? ''}
-                    onChange={(e) =>
-                      updateItem(item.id, {
-                        unit: (e.target.value || undefined) as Unit | undefined,
-                      })
-                    }
-                    aria-label="Unit"
-                    className="min-w-0 rounded-lg border border-slate-200/80 bg-white px-1.5 py-1 text-[11px]"
-                  >
-                    <option value="">Unit</option>
-                    {UNITS.map((u) => (
-                      <option key={u} value={u}>
-                        {u}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="mt-2 flex flex-wrap gap-3 text-[11px] text-slate-600">
-                  <label className="inline-flex cursor-pointer items-center gap-1.5">
+            {items.map((item) => {
+              const pat = patternByKey.get(makePatternKey(item));
+              const freq = pat ? computeFrequencySuggestion(pat, Date.now()) : null;
+              return (
+                <li
+                  key={item.id}
+                  className="rounded-xl border border-slate-200/80 bg-[#F8F9FB] p-2.5"
+                >
+                  <div className="flex items-center gap-1.5">
                     <input
-                      type="checkbox"
-                      checked={item.allowOtherBrands}
-                      onChange={(e) =>
-                        updateItem(item.id, { allowOtherBrands: e.target.checked })
-                      }
-                      className="h-3.5 w-3.5 rounded accent-emerald-700"
+                      type="text"
+                      value={item.name}
+                      onChange={(e) => updateItem(item.id, { name: e.target.value })}
+                      placeholder="Item name"
+                      aria-label="Item name"
+                      className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-900"
                     />
-                    Other brands OK
-                  </label>
-                  <label className="inline-flex cursor-pointer items-center gap-1.5">
+                    {/* Compact quantity stepper */}
+                    <div className="inline-flex shrink-0 items-center rounded-lg border border-slate-200 bg-white">
+                      <button
+                        type="button"
+                        aria-label={`Decrease quantity for ${item.name || 'item'}`}
+                        onClick={() =>
+                          updateItem(item.id, { quantity: Math.max(1, item.quantity - 1) })
+                        }
+                        className="px-1.5 py-1 text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                      >
+                        <Minus className="h-3 w-3" aria-hidden="true" />
+                      </button>
+                      <span
+                        className="ps-tabular min-w-5 text-center text-xs font-semibold text-slate-900"
+                        title="Quantity"
+                      >
+                        {item.quantity}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label={`Increase quantity for ${item.name || 'item'}`}
+                        onClick={() =>
+                          updateItem(item.id, { quantity: Math.min(99, item.quantity + 1) })
+                        }
+                        className="px-1.5 py-1 text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                      >
+                        <Plus className="h-3 w-3" aria-hidden="true" />
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => removeItem(item.id)}
+                      aria-label={`Remove ${item.name || 'item'}`}
+                      className="ps-press shrink-0 rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-700"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+
+                  <div className="mt-1.5 grid grid-cols-4 gap-1.5">
                     <input
-                      type="checkbox"
-                      checked={item.allowOtherPackSizes}
+                      type="text"
+                      value={item.brand ?? ''}
                       onChange={(e) =>
-                        updateItem(item.id, { allowOtherPackSizes: e.target.checked })
+                        updateItem(item.id, { brand: e.target.value || undefined })
                       }
-                      className="h-3.5 w-3.5 rounded accent-emerald-700"
+                      placeholder="Brand"
+                      aria-label="Brand"
+                      className="min-w-0 rounded-lg border border-slate-200/80 bg-white px-2 py-1 text-[11px]"
                     />
-                    Other sizes OK
-                  </label>
-                </div>
-              </li>
-            ))}
+                    <input
+                      type="text"
+                      value={item.variant ?? ''}
+                      onChange={(e) =>
+                        updateItem(item.id, { variant: e.target.value || undefined })
+                      }
+                      placeholder="Variant"
+                      aria-label="Variant"
+                      className="min-w-0 rounded-lg border border-slate-200/80 bg-white px-2 py-1 text-[11px]"
+                    />
+                    <input
+                      type="number"
+                      min={0}
+                      step="any"
+                      value={item.packSize ?? ''}
+                      onChange={(e) =>
+                        updateItem(item.id, {
+                          packSize: e.target.value
+                            ? Number.parseFloat(e.target.value)
+                            : undefined,
+                        })
+                      }
+                      placeholder="Size"
+                      aria-label="Pack size"
+                      className="ps-tabular min-w-0 rounded-lg border border-slate-200/80 bg-white px-2 py-1 text-[11px]"
+                    />
+                    <select
+                      value={item.unit ?? ''}
+                      onChange={(e) =>
+                        updateItem(item.id, {
+                          unit: (e.target.value || undefined) as Unit | undefined,
+                        })
+                      }
+                      aria-label="Unit"
+                      className="min-w-0 rounded-lg border border-slate-200/80 bg-white px-1.5 py-1 text-[11px]"
+                    >
+                      <option value="">Unit</option>
+                      {UNITS.map((u) => (
+                        <option key={u} value={u}>
+                          {u}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
+                    <div className="flex flex-wrap gap-3">
+                      <label className="inline-flex cursor-pointer items-center gap-1.5">
+                        <input
+                          type="checkbox"
+                          checked={item.allowOtherBrands}
+                          onChange={(e) =>
+                            updateItem(item.id, { allowOtherBrands: e.target.checked })
+                          }
+                          className="h-3.5 w-3.5 rounded accent-emerald-700"
+                        />
+                        Other brands OK
+                      </label>
+                      <label className="inline-flex cursor-pointer items-center gap-1.5">
+                        <input
+                          type="checkbox"
+                          checked={item.allowOtherPackSizes}
+                          onChange={(e) =>
+                            updateItem(item.id, { allowOtherPackSizes: e.target.checked })
+                          }
+                          className="h-3.5 w-3.5 rounded accent-emerald-700"
+                        />
+                        Other sizes OK
+                      </label>
+                    </div>
+                    <select
+                      aria-label={`Buying frequency for ${item.name || 'item'}`}
+                      value={pat?.customIntervalDays ? String(pat.customIntervalDays) : ''}
+                      onChange={(e) =>
+                        onSetItemCadence(
+                          item,
+                          e.target.value ? Number.parseInt(e.target.value, 10) : undefined,
+                        )
+                      }
+                      title={
+                        freq
+                          ? `Current cadence: ${freq.intervalLabel} (${freq.source})`
+                          : 'Set how often you buy this item'
+                      }
+                      className="rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-medium text-slate-700"
+                    >
+                      {CADENCE_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </li>
+              );
+            })}
           </ul>
         )}
       </section>

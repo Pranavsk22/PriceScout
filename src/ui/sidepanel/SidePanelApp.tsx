@@ -1,4 +1,4 @@
-import { Maximize2, Settings, ShoppingBag } from 'lucide-react';
+import { HelpCircle, Maximize2, Settings, ShoppingBag } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SAMPLE_GROCERY_LISTS } from '@/adapters/fake/fixtures';
 import {
@@ -12,8 +12,11 @@ import {
   makeChoiceKey,
   parseGroceryList,
   rankEvaluations,
+  recordPurchasePatterns,
+  setCustomItemCadence,
   type Address,
   type AppSettings,
+  type ItemPurchasePattern,
   type Listing,
   type MatchEvaluation,
   type OptimiserResult,
@@ -31,19 +34,23 @@ import {
   subscribeRunStateUpdates,
   type VerifyCartResponse,
 } from '@/platform/messaging';
+import { removeStoreHostPermission, requestStoreHostPermission } from '@/platform/permissions';
 import {
   addRunHistoryEntry,
   getAddresses,
   getProductChoices,
+  getPurchasePatterns,
   getSavedLists,
   getSettings,
   putProductChoice,
   putSavedList,
   saveAddresses,
+  savePurchasePatterns,
   saveSettings,
   subscribeStorageChange,
 } from '@/platform/storage';
 import { AddressPickerModal } from '../components/AddressPickerModal';
+import { OnboardingGuide } from '../components/OnboardingGuide';
 import { SegmentedTabs } from '../components/SegmentedTabs';
 import { runOptimiserInWorker } from '../workers/optimiserClient';
 import { ListView } from './ListView';
@@ -64,12 +71,15 @@ export function SidePanelApp({ layout = 'sidepanel' }: SidePanelAppProps) {
   const [settings, setSettings] = useState<AppSettings>(createDefaultSettings);
   const [addresses, setAddresses] = useState<Address[]>([]);
   const [selectedAddressId, setSelectedAddressId] = useState<string | null>(null);
-  const [showAddressModal, setShowAddressModal] = useState(false);
+  // undefined = closed, null = new address, Address = editing existing address
+  const [editingAddress, setEditingAddress] = useState<Address | null | undefined>(undefined);
+  const [guideOpenOverride, setGuideOpenOverride] = useState(false);
 
   const [rawText, setRawText] = useState<string>(SAMPLE_GROCERY_LISTS.default);
   const [items, setItems] = useState<RequestedItem[]>(
     () => parseGroceryList(SAMPLE_GROCERY_LISTS.default).items,
   );
+  const [purchasePatterns, setPurchasePatterns] = useState<ItemPurchasePattern[]>([]);
   const [savedLists, setSavedLists] = useState<SavedList[]>([]);
   const [choices, setChoices] = useState<ProductChoice[]>([]);
 
@@ -89,16 +99,19 @@ export function SidePanelApp({ layout = 'sidepanel' }: SidePanelAppProps) {
   const lastRecordedHistoryRunId = useRef<string | null>(null);
 
   const reloadLocalData = useCallback(async () => {
-    const [loadedSettings, loadedAddresses, loadedLists, loadedChoices] = await Promise.all([
-      getSettings(),
-      getAddresses(),
-      getSavedLists(),
-      getProductChoices(),
-    ]);
+    const [loadedSettings, loadedAddresses, loadedLists, loadedChoices, loadedPatterns] =
+      await Promise.all([
+        getSettings(),
+        getAddresses(),
+        getSavedLists(),
+        getProductChoices(),
+        getPurchasePatterns(),
+      ]);
     setSettings(loadedSettings);
     setAddresses(loadedAddresses);
     setSavedLists(loadedLists);
     setChoices(loadedChoices);
+    setPurchasePatterns(loadedPatterns);
     setSelectedAddressId((prev) =>
       prev && loadedAddresses.some((a) => a.id === prev)
         ? prev
@@ -293,7 +306,78 @@ export function SidePanelApp({ layout = 'sidepanel' }: SidePanelAppProps) {
     await saveAddresses(next);
     setAddresses(next);
     setSelectedAddressId(addr.id);
-    setShowAddressModal(false);
+    setEditingAddress(undefined);
+  };
+
+  const handleSetSimulationMode = async (simulationMode: boolean): Promise<void> => {
+    const next: AppSettings = { ...settings, simulationMode };
+    setSettings(next);
+    await saveSettings(next);
+  };
+
+  const handleGuideToggleStore = async (storeId: StoreId, enable: boolean): Promise<void> => {
+    setErrorBanner(null);
+    if (!enable) {
+      if (!settings.simulationMode) {
+        await removeStoreHostPermission(storeId).catch(() => undefined);
+      }
+      const next: AppSettings = {
+        ...settings,
+        stores: {
+          ...settings.stores,
+          [storeId]: { ...settings.stores[storeId], enabled: false },
+        },
+      };
+      setSettings(next);
+      await saveSettings(next);
+      return;
+    }
+
+    if (!settings.simulationMode) {
+      const granted = await requestStoreHostPermission(storeId);
+      if (!granted) {
+        setErrorBanner(
+          `Permission for ${STORE_CATALOG[storeId].displayName} was declined. Store stays off.`,
+        );
+        return;
+      }
+    }
+
+    const next: AppSettings = {
+      ...settings,
+      stores: {
+        ...settings.stores,
+        [storeId]: {
+          ...settings.stores[storeId],
+          enabled: true,
+          riskAcceptedAt: Date.now(),
+          mode: settings.simulationMode ? 'simulated' : 'live',
+        },
+      },
+    };
+    setSettings(next);
+    await saveSettings(next);
+  };
+
+  const handleDismissGuide = async (): Promise<void> => {
+    setGuideOpenOverride(false);
+    const next: AppSettings = { ...settings, onboardingCompleted: true };
+    setSettings(next);
+    await saveSettings(next);
+  };
+
+  const handleSetItemCadence = async (
+    item: RequestedItem,
+    intervalDays: number | undefined,
+  ): Promise<void> => {
+    const nextPatterns = setCustomItemCadence(
+      purchasePatterns,
+      item,
+      intervalDays,
+      Date.now(),
+    );
+    setPurchasePatterns(nextPatterns);
+    await savePurchasePatterns(nextPatterns);
   };
 
   const handleChangeScenario = async (scenario: SimulationScenario): Promise<void> => {
@@ -329,7 +413,7 @@ export function SidePanelApp({ layout = 'sidepanel' }: SidePanelAppProps) {
 
     const address = addresses.find((a) => a.id === selectedAddressId);
     if (!address) {
-      setShowAddressModal(true);
+      setEditingAddress(null);
       return;
     }
 
@@ -338,6 +422,11 @@ export function SidePanelApp({ layout = 'sidepanel' }: SidePanelAppProps) {
       setErrorBanner('Add at least one grocery item before comparing.');
       return;
     }
+
+    // Record local buying-frequency patterns for proactive smart suggestions (zero backend/PII).
+    const nextPatterns = recordPurchasePatterns(purchasePatterns, cleanItems, Date.now());
+    setPurchasePatterns(nextPatterns);
+    void savePurchasePatterns(nextPatterns);
 
     setTab('progress');
     const res = await sendExtensionMessage({
@@ -467,18 +556,23 @@ export function SidePanelApp({ layout = 'sidepanel' }: SidePanelAppProps) {
     (id) => settings.stores[id].hasMembership && STORE_MEMBERSHIPS[id],
   ).map((id) => STORE_MEMBERSHIPS[id]!.label);
 
+  const showGuide = !settings.onboardingCompleted || guideOpenOverride;
+
   const listNode = (
     <ListView
       addresses={addresses}
       selectedAddressId={selectedAddressId}
       onSelectAddress={setSelectedAddressId}
-      onAddAddress={() => setShowAddressModal(true)}
+      onAddAddress={() => setEditingAddress(null)}
+      onEditAddress={(addr) => setEditingAddress(addr)}
       settings={settings}
       onChangeScenario={(s) => void handleChangeScenario(s)}
       rawText={rawText}
       onChangeRawText={setRawText}
       items={items}
       onChangeItems={setItems}
+      purchasePatterns={purchasePatterns}
+      onSetItemCadence={(item, days) => void handleSetItemCadence(item, days)}
       savedLists={savedLists}
       onSaveList={(name) => void handleSaveList(name)}
       onLoadList={handleLoadList}
@@ -543,6 +637,18 @@ export function SidePanelApp({ layout = 'sidepanel' }: SidePanelAppProps) {
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
+            {!showGuide && (
+              <button
+                type="button"
+                onClick={() => setGuideOpenOverride(true)}
+                title="Open quick setup guide"
+                aria-label="Open quick setup guide"
+                className="ps-press inline-flex h-8 shrink-0 items-center gap-1 rounded-xl border border-slate-200/80 bg-white/90 px-2.5 text-[11px] font-semibold whitespace-nowrap text-slate-700 shadow-2xs hover:bg-white hover:text-slate-900"
+              >
+                <HelpCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                Guide
+              </button>
+            )}
             {!isWorkspace && (
               <button
                 type="button"
@@ -586,6 +692,20 @@ export function SidePanelApp({ layout = 'sidepanel' }: SidePanelAppProps) {
           >
             {errorBanner}
           </div>
+        )}
+
+        {showGuide && (
+          <OnboardingGuide
+            settings={settings}
+            addresses={addresses}
+            itemCount={items.filter((i) => i.name.trim().length > 0).length}
+            onAddAddress={() => setEditingAddress(null)}
+            onSetSimulationMode={(sim) => void handleSetSimulationMode(sim)}
+            onToggleStore={handleGuideToggleStore}
+            onOpenOptions={openOptions}
+            onDismiss={() => void handleDismissGuide()}
+            onCompare={() => void handleCompare()}
+          />
         )}
 
         <div
@@ -678,10 +798,11 @@ export function SidePanelApp({ layout = 'sidepanel' }: SidePanelAppProps) {
         </div>
       </main>
 
-      {showAddressModal && (
+      {editingAddress !== undefined && (
         <AddressPickerModal
+          initial={editingAddress}
           onSave={(addr) => void handleSaveAddress(addr)}
-          onClose={() => setShowAddressModal(false)}
+          onClose={() => setEditingAddress(undefined)}
         />
       )}
     </div>

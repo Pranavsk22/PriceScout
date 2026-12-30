@@ -1,1 +1,0 @@
-import{K as e,o as t,q as n}from"./format-DwMYhh41.js";import{t as r}from"./SidePanelApp-C8hNzhLO.js";var i=n(),a=e(),o=t(),s=document.getElementById(`root`);s&&a.createRoot(s).render(o.jsx(i.StrictMode,{children:o.jsx(r,{layout:`workspace`})}));

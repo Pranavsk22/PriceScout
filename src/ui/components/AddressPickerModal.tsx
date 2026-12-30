@@ -1,7 +1,7 @@
 import L from 'leaflet';
-import { LocateFixed, MapPin, Search, X } from 'lucide-react';
+import { Briefcase, Home, LocateFixed, MapPin, Search, Tag, Users, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import type { Address } from '@/core';
+import type { Address, AddressTag } from '@/core';
 import {
   lookupPinCodeIndia,
   requestDeviceLocation,
@@ -16,7 +16,17 @@ interface AddressPickerModalProps {
   onClose: () => void;
 }
 
-const DEFAULT_INDIA_CENTER: [number, number] = [12.9716, 77.5946]; // Bengaluru
+const DEFAULT_INDIA_CENTER: [number, number] = [13.04, 80.23]; // Chennai
+
+const ADDRESS_TAGS: ReadonlyArray<{
+  tag: AddressTag;
+  icon: typeof Home;
+}> = [
+  { tag: 'Home', icon: Home },
+  { tag: 'Work', icon: Briefcase },
+  { tag: 'Parents', icon: Users },
+  { tag: 'Other', icon: Tag },
+];
 
 const PIN_ICON = L.divIcon({
   className: 'pricescout-map-pin',
@@ -26,16 +36,17 @@ const PIN_ICON = L.divIcon({
 });
 
 export function AddressPickerModal({ initial, onSave, onClose }: AddressPickerModalProps) {
-  const [label, setLabel] = useState(initial?.label ?? 'Home');
+  const [selectedTag, setSelectedTag] = useState<AddressTag | undefined>(initial?.tag);
+  const [customLabel, setCustomLabel] = useState(initial?.label ?? '');
   const [query, setQuery] = useState(initial?.text ?? '');
-  const [pinCode, setPinCode] = useState(initial?.pinCode ?? '560001');
+  const [streetHint, setStreetHint] = useState(initial?.streetHint ?? '');
+  const [pinCode, setPinCode] = useState(initial?.pinCode ?? '');
   const [lat, setLat] = useState(initial?.lat ?? DEFAULT_INDIA_CENTER[0]);
   const [lng, setLng] = useState(initial?.lng ?? DEFAULT_INDIA_CENTER[1]);
   const [pinConfirmed, setPinConfirmed] = useState(Boolean(initial));
   const [suggestions, setSuggestions] = useState<GeocodeSuggestion[]>([]);
   const [searching, setSearching] = useState(false);
   const [locating, setLocating] = useState(false);
-  const [lookingUpPin, setLookingUpPin] = useState(false);
   const [lookupStatus, setLookupStatus] = useState<string | null>(null);
   const [lookupError, setLookupError] = useState<string | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
@@ -43,6 +54,8 @@ export function AddressPickerModal({ initial, onSave, onClose }: AddressPickerMo
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const markerRef = useRef<L.Marker | null>(null);
+  const skipNextAutocompleteRef = useRef(Boolean(initial));
+  const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     const container = mapContainerRef.current;
@@ -50,7 +63,7 @@ export function AddressPickerModal({ initial, onSave, onClose }: AddressPickerMo
 
     const map = L.map(container, {
       center: [lat, lng],
-      zoom: initial ? 15 : 12,
+      zoom: initial ? 15 : 11,
       attributionControl: true,
     });
 
@@ -68,16 +81,19 @@ export function AddressPickerModal({ initial, onSave, onClose }: AddressPickerMo
       setLat(nextLat);
       setLng(nextLng);
       setPinConfirmed(true);
+      setValidationError(null);
       try {
         const rev = await reverseGeocodeIndia(nextLat, nextLng);
         if (rev) {
-          setQuery((prev) => (prev.trim().length === 0 ? rev.text : prev));
+          skipNextAutocompleteRef.current = true;
+          setQuery(rev.text);
           if (rev.pinCode) {
             setPinCode(rev.pinCode);
           }
+          setLookupStatus(`Pinned: ${rev.label}`);
         }
       } catch {
-        // Offline or rate-limited reverse geocode still keeps manual coordinates & PIN.
+        // Offline reverse geocode keeps manual coordinates & PIN.
       }
     };
 
@@ -102,48 +118,68 @@ export function AddressPickerModal({ initial, onSave, onClose }: AddressPickerMo
   }, []);
 
   useEffect(() => {
-    const map = mapRef.current;
+    const map = mapContainerRef.current ? mapRef.current : null;
     const marker = markerRef.current;
     if (!map || !marker) return;
     marker.setLatLng([lat, lng]);
     map.setView([lat, lng], Math.max(map.getZoom(), 14), { animate: true });
   }, [lat, lng]);
 
-  const handlePinLookup = async (): Promise<void> => {
-    const cleanPin = pinCode.trim();
-    if (!/^\d{6}$/.test(cleanPin)) {
-      setLookupError('Enter a valid 6-digit Indian PIN code first.');
-      setLookupStatus(null);
+  // Debounced live autocomplete as user types area, street, or 6-digit PIN code.
+  useEffect(() => {
+    if (skipNextAutocompleteRef.current) {
+      skipNextAutocompleteRef.current = false;
       return;
     }
-    setLookingUpPin(true);
-    setLookupError(null);
-    setLookupStatus(null);
-    setSuggestions([]);
-    try {
-      const match = await lookupPinCodeIndia(cleanPin);
-      if (!match) {
-        setLookupError(
-          `Could not locate PIN code ${cleanPin}. Try searching your area name or dragging the pin.`,
-        );
-        return;
-      }
-      setLat(match.lat);
-      setLng(match.lng);
-      setQuery(match.text);
-      setPinCode(cleanPin);
-      setPinConfirmed(true);
-      setLookupStatus(`Located PIN ${cleanPin}: ${match.label}. Adjust the pin if needed.`);
-    } catch (err) {
-      setLookupError(
-        err instanceof Error
-          ? err.message
-          : 'PIN code lookup failed. Drag the map pin manually.',
-      );
-    } finally {
-      setLookingUpPin(false);
+    const trimmed = query.trim();
+    if (trimmed.length < 3) {
+      setSuggestions([]);
+      setSearching(false);
+      return;
     }
-  };
+
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    const timer = window.setTimeout(() => {
+      setSearching(true);
+      setLookupError(null);
+
+      const task = /^\d{6}$/.test(trimmed)
+        ? lookupPinCodeIndia(trimmed, { signal: controller.signal }).then((hit) =>
+            hit ? [hit] : [],
+          )
+        : searchIndianAddresses(trimmed, { signal: controller.signal, limit: 6 });
+
+      void task
+        .then((results) => {
+          if (controller.signal.aborted) return;
+          setSuggestions(results);
+          if (results.length === 0) {
+            setLookupError(
+              'No matching Indian locality found. Try a 6-digit PIN or drag the pin.',
+            );
+          }
+        })
+        .catch((err: unknown) => {
+          if (controller.signal.aborted) return;
+          setLookupError(
+            err instanceof Error
+              ? err.message
+              : 'Address lookup unavailable. Enter your PIN code and drag the map pin.',
+          );
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) setSearching(false);
+        });
+    }, 300);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [query]);
 
   const handleUseDeviceLocation = async (): Promise<void> => {
     setLocating(true);
@@ -155,69 +191,39 @@ export function AddressPickerModal({ initial, onSave, onClose }: AddressPickerMo
       setLat(coords.lat);
       setLng(coords.lng);
       setPinConfirmed(true);
+      setValidationError(null);
       try {
         const rev = await reverseGeocodeIndia(coords.lat, coords.lng);
         if (rev) {
+          skipNextAutocompleteRef.current = true;
           setQuery(rev.text);
           if (rev.pinCode) {
             setPinCode(rev.pinCode);
           }
-          setLookupStatus(
-            `Found your location (±${coords.accuracyMeters} m): ${rev.label}. Confirm the pin below.`,
-          );
+          setLookupStatus(`Located (±${coords.accuracyMeters} m): ${rev.label}`);
         } else {
           setLookupStatus(
-            `Found coordinates (±${coords.accuracyMeters} m). Enter your 6-digit PIN code and confirm.`,
+            `Found coordinates (±${coords.accuracyMeters} m). Enter your 6-digit PIN below.`,
           );
         }
       } catch {
         setLookupStatus(
-          `Found coordinates (±${coords.accuracyMeters} m). Enter your 6-digit PIN code and confirm.`,
+          `Found coordinates (±${coords.accuracyMeters} m). Enter your 6-digit PIN below.`,
         );
       }
     } catch (err) {
       setLookupError(
         err instanceof Error
           ? err.message
-          : 'Could not read device location. Enter a PIN code instead.',
+          : 'Could not read device location. Search your area or PIN instead.',
       );
     } finally {
       setLocating(false);
     }
   };
 
-  const handleSearch = async (): Promise<void> => {
-    const trimmed = query.trim();
-    if (/^\d{6}$/.test(trimmed)) {
-      setPinCode(trimmed);
-      await handlePinLookup();
-      return;
-    }
-    if (trimmed.length < 3) {
-      setLookupError('Enter at least 3 characters or a 6-digit PIN code to search.');
-      return;
-    }
-    setSearching(true);
-    setLookupError(null);
-    setLookupStatus(null);
-    try {
-      const results = await searchIndianAddresses(trimmed);
-      setSuggestions(results);
-      if (results.length === 0) {
-        setLookupError('No matching Indian address found. You can drag the map pin manually.');
-      }
-    } catch (err) {
-      setLookupError(
-        err instanceof Error
-          ? err.message
-          : 'Address search unavailable right now. Drag the map pin manually.',
-      );
-    } finally {
-      setSearching(false);
-    }
-  };
-
   const applySuggestion = (item: GeocodeSuggestion): void => {
+    skipNextAutocompleteRef.current = true;
     setQuery(item.text);
     setLat(item.lat);
     setLng(item.lng);
@@ -227,27 +233,45 @@ export function AddressPickerModal({ initial, onSave, onClose }: AddressPickerMo
     setPinConfirmed(true);
     setSuggestions([]);
     setLookupError(null);
-    setLookupStatus(`Selected ${item.label}. Adjust the pin if needed.`);
+    setValidationError(null);
+    setLookupStatus(`Selected ${item.label}${item.pinCode ? ` (${item.pinCode})` : ''}`);
+  };
+
+  const handlePickTag = (tag: AddressTag): void => {
+    setSelectedTag(tag);
+    setValidationError(null);
+    if (tag !== 'Other') {
+      setCustomLabel(tag);
+    } else if (customLabel === 'Home' || customLabel === 'Work' || customLabel === 'Parents') {
+      setCustomLabel('');
+    }
   };
 
   const handleSubmit = (event: React.FormEvent): void => {
     event.preventDefault();
-    const cleanLabel = label.trim();
     const cleanPin = pinCode.trim();
-    const cleanText = query.trim() || `PIN ${cleanPin}`;
+    const cleanStreet = streetHint.trim();
+    const cleanBaseText = query.trim();
+    const cleanText = cleanStreet
+      ? cleanBaseText.toLowerCase().includes(cleanStreet.toLowerCase())
+        ? cleanBaseText
+        : [cleanStreet, cleanBaseText].filter(Boolean).join(', ')
+      : cleanBaseText || `PIN ${cleanPin}`;
+    const cleanLabel =
+      customLabel.trim() || (selectedTag && selectedTag !== 'Other' ? selectedTag : '');
 
-    if (!cleanLabel) {
-      setValidationError('Give this address a short label (for example, Home or Office).');
-      return;
-    }
     if (!/^\d{6}$/.test(cleanPin)) {
-      setValidationError('PIN code must be exactly 6 digits.');
+      setValidationError(
+        'Enter a valid 6-digit Indian PIN code (pick a suggestion or type it).',
+      );
       return;
     }
-    if (!pinConfirmed) {
-      setValidationError(
-        'Click or drag the pin on the map to confirm your delivery location.',
-      );
+    if (!pinConfirmed && !cleanBaseText) {
+      setValidationError('Pick an area suggestion, use your location, or click the map.');
+      return;
+    }
+    if (!cleanLabel) {
+      setValidationError('Save this address as Home, Work, Parents, or enter a custom name.');
       return;
     }
 
@@ -255,6 +279,8 @@ export function AddressPickerModal({ initial, onSave, onClose }: AddressPickerMo
     onSave({
       id: initial?.id ?? `addr-${now}-${Math.random().toString(36).slice(2, 6)}`,
       label: cleanLabel,
+      tag: selectedTag ?? 'Other',
+      streetHint: cleanStreet || undefined,
       text: cleanText,
       pinCode: cleanPin,
       lat,
@@ -275,98 +301,79 @@ export function AddressPickerModal({ initial, onSave, onClose }: AddressPickerMo
         onSubmit={handleSubmit}
         className="ps-modal-panel flex max-h-[92vh] w-full max-w-xl flex-col gap-3 overflow-y-auto rounded-2xl bg-white p-5"
       >
-        <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+        <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
           <div className="flex items-center gap-2">
-            <MapPin className="h-4 w-4 text-emerald-700" aria-hidden="true" />
-            <h2 id="address-modal-title" className="text-sm font-semibold text-slate-900">
-              {initial ? 'Edit delivery address' : 'Add delivery address'}
-            </h2>
+            <span className="inline-flex h-7 w-7 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700">
+              <MapPin className="h-4 w-4" aria-hidden="true" />
+            </span>
+            <div>
+              <h2 id="address-modal-title" className="text-sm font-semibold text-slate-900">
+                {initial ? 'Edit delivery location' : 'Where should we deliver?'}
+              </h2>
+              <p className="text-[11px] text-slate-500">
+                No door or flat number needed — just your area/street and PIN code.
+              </p>
+            </div>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close address dialog"
-            className="rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+            className="rounded-lg p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        {/* Quick location methods: PIN code OR Device GPS */}
-        <div className="flex flex-wrap items-end gap-2 rounded-lg border border-slate-200 bg-slate-50 p-2.5">
-          <label className="flex flex-col gap-1">
-            <span className="text-xs font-medium text-slate-700">6-digit PIN code</span>
-            <div className="flex gap-1.5">
-              <input
-                type="text"
-                inputMode="numeric"
-                maxLength={6}
-                value={pinCode}
-                onChange={(e) => setPinCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                placeholder="560038"
-                className="w-28 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-medium"
-              />
-              <button
-                type="button"
-                onClick={() => void handlePinLookup()}
-                disabled={lookingUpPin || pinCode.length !== 6}
-                className="ps-press rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap text-slate-800 hover:bg-slate-100 disabled:opacity-50"
-              >
-                {lookingUpPin ? 'Finding…' : 'Use PIN'}
-              </button>
-            </div>
-          </label>
+        {/* Step 1: Smart live autocomplete search + GPS */}
+        <div className="flex flex-col gap-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <label
+              htmlFor="address-search-input"
+              className="text-xs font-semibold text-slate-800"
+            >
+              1. Search area, street, or PIN code
+            </label>
+            <button
+              type="button"
+              onClick={() => void handleUseDeviceLocation()}
+              disabled={locating}
+              className="ps-press inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap text-emerald-900 hover:bg-emerald-100 disabled:opacity-50"
+            >
+              <LocateFixed className="h-3 w-3" aria-hidden="true" />
+              {locating ? 'Locating…' : 'Use current location'}
+            </button>
+          </div>
 
-          <button
-            type="button"
-            onClick={() => void handleUseDeviceLocation()}
-            disabled={locating}
-            className="ps-press inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-semibold whitespace-nowrap text-emerald-900 hover:bg-emerald-100 disabled:opacity-50"
-          >
-            <LocateFixed className="h-3.5 w-3.5" aria-hidden="true" />
-            {locating ? 'Locating…' : 'Use my location'}
-          </button>
-        </div>
-
-        <label className="flex flex-col gap-1">
-          <span className="text-xs font-medium text-slate-700">Label</span>
-          <input
-            type="text"
-            value={label}
-            onChange={(e) => setLabel(e.target.value)}
-            placeholder="Home, Office…"
-            className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm"
-          />
-        </label>
-
-        <div className="flex flex-col gap-1">
-          <label htmlFor="address-search-input" className="text-xs font-medium text-slate-700">
-            Or search street, area or landmark (Photon)
-          </label>
-          <div className="flex gap-2">
+          <div className="relative">
+            <Search
+              className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400"
+              aria-hidden="true"
+            />
             <input
               id="address-search-input"
               type="text"
+              autoFocus={!initial}
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Indiranagar 100 Feet Road, Bengaluru"
-              className="min-w-0 flex-1 rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm"
+              onChange={(e) => {
+                setQuery(e.target.value);
+                if (/^\d{6}$/.test(e.target.value.trim())) {
+                  setPinCode(e.target.value.trim());
+                }
+              }}
+              placeholder="e.g. Adyar, Perungalathur, or 600020"
+              className="w-full rounded-xl border border-slate-300 bg-slate-50/70 py-2 pr-3 pl-8 text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:bg-white focus:outline-none"
             />
-            <button
-              type="button"
-              onClick={() => void handleSearch()}
-              disabled={searching}
-              className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-60"
-            >
-              <Search className="h-3.5 w-3.5" aria-hidden="true" />
-              {searching ? 'Finding…' : 'Find'}
-            </button>
+            {searching && (
+              <span className="absolute top-1/2 right-2.5 -translate-y-1/2 text-[10px] text-slate-400">
+                Searching…
+              </span>
+            )}
           </div>
-          {lookupStatus && <p className="text-xs text-emerald-800">{lookupStatus}</p>}
-          {lookupError && <p className="text-xs text-amber-800">{lookupError}</p>}
+
           {suggestions.length > 0 && (
             <ul
-              className="mt-1 max-h-36 divide-y divide-slate-100 overflow-y-auto rounded-lg border border-slate-200 bg-white"
+              className="max-h-40 divide-y divide-slate-100 overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-sm"
               role="listbox"
               aria-label="Address suggestions"
             >
@@ -375,49 +382,121 @@ export function AddressPickerModal({ initial, onSave, onClose }: AddressPickerMo
                   <button
                     type="button"
                     onClick={() => applySuggestion(s)}
-                    className="flex w-full flex-col items-start px-3 py-2 text-left text-xs hover:bg-emerald-50"
+                    className="flex w-full items-start justify-between gap-2 px-3 py-2 text-left text-xs hover:bg-emerald-50"
                   >
-                    <span className="font-semibold text-slate-900">{s.label}</span>
-                    <span className="text-slate-600">{s.text}</span>
+                    <div className="min-w-0">
+                      <p className="truncate font-semibold text-slate-900">{s.label}</p>
+                      <p className="truncate text-[11px] text-slate-500">{s.text}</p>
+                    </div>
+                    {s.pinCode && (
+                      <span className="ps-tabular shrink-0 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-700">
+                        {s.pinCode}
+                      </span>
+                    )}
                   </button>
                 </li>
               ))}
             </ul>
           )}
+
+          {lookupStatus && <p className="text-[11px] text-emerald-800">{lookupStatus}</p>}
+          {lookupError && <p className="text-[11px] text-amber-800">{lookupError}</p>}
         </div>
 
-        <div className="flex flex-col gap-1">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-slate-700">
-              Confirm pin on map (click or drag)
+        {/* Step 2: Optional small street/landmark + 6-digit PIN code */}
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_132px]">
+          <label className="flex flex-col gap-1">
+            <span className="text-[11px] font-medium text-slate-700">
+              Street / landmark <span className="font-normal text-slate-400">(optional)</span>
             </span>
-            <span className="ps-tabular text-[11px] text-slate-500">
+            <input
+              type="text"
+              value={streetHint}
+              onChange={(e) => setStreetHint(e.target.value)}
+              placeholder="Near park, 2nd Cross Street…"
+              className="rounded-xl border border-slate-200 bg-slate-50/60 px-2.5 py-1.5 text-xs text-slate-900"
+            />
+          </label>
+          <label className="flex flex-col gap-1">
+            <span className="text-[11px] font-medium text-slate-700">PIN code *</span>
+            <input
+              type="text"
+              inputMode="numeric"
+              maxLength={6}
+              value={pinCode}
+              onChange={(e) => {
+                setPinCode(e.target.value.replace(/\D/g, '').slice(0, 6));
+                setValidationError(null);
+              }}
+              placeholder="600020"
+              className="ps-tabular rounded-xl border border-slate-200 bg-slate-50/60 px-2.5 py-1.5 text-xs font-semibold text-slate-900"
+            />
+          </label>
+        </div>
+
+        {/* Compact map preview */}
+        <div className="flex flex-col gap-1">
+          <div className="flex items-center justify-between text-[11px] text-slate-500">
+            <span>Adjust pin on map if needed</span>
+            <span className="ps-tabular">
               {lat.toFixed(4)}, {lng.toFixed(4)}
             </span>
           </div>
           <div
             ref={mapContainerRef}
-            className="h-52 w-full overflow-hidden rounded-lg border border-slate-300 bg-slate-100"
+            className="h-44 w-full overflow-hidden rounded-xl border border-slate-200 bg-slate-100"
             aria-label="OpenStreetMap delivery pin selector"
           />
-          <label className="mt-1 flex items-center gap-2 text-xs text-slate-700">
+        </div>
+
+        {/* Step 3: Save as tag (NO default Home!) */}
+        <div className="flex flex-col gap-1.5">
+          <span className="text-xs font-semibold text-slate-800">
+            2. Save this location as
+          </span>
+          <div className="flex flex-wrap gap-1.5">
+            {ADDRESS_TAGS.map(({ tag, icon: Icon }) => {
+              const active = selectedTag === tag;
+              return (
+                <button
+                  key={tag}
+                  type="button"
+                  onClick={() => handlePickTag(tag)}
+                  className={`ps-press inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium ${
+                    active
+                      ? 'border-emerald-700 bg-emerald-700 text-white shadow-xs'
+                      : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                  {tag}
+                </button>
+              );
+            })}
+          </div>
+          {(selectedTag === 'Other' ||
+            (customLabel && !ADDRESS_TAGS.some((t) => t.tag === customLabel))) && (
             <input
-              type="checkbox"
-              checked={pinConfirmed}
-              onChange={(e) => setPinConfirmed(e.target.checked)}
-              className="h-3.5 w-3.5 rounded border-slate-300 accent-emerald-700"
+              type="text"
+              value={customLabel}
+              onChange={(e) => {
+                setCustomLabel(e.target.value);
+                setValidationError(null);
+              }}
+              placeholder="Name this location (e.g. Hostel, Gym, Sister's place)"
+              aria-label="Custom location name"
+              className="mt-1 rounded-xl border border-slate-200 bg-slate-50/60 px-2.5 py-1.5 text-xs text-slate-900"
             />
-            I confirm this pin marks my delivery location
-          </label>
+          )}
         </div>
 
         {validationError && (
-          <p className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
+          <p className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
             {validationError}
           </p>
         )}
 
-        <div className="flex items-center justify-end gap-2 border-t border-slate-100 pt-2">
+        <div className="flex items-center justify-end gap-2 border-t border-slate-100 pt-2.5">
           <button
             type="button"
             onClick={onClose}
@@ -429,7 +508,7 @@ export function AddressPickerModal({ initial, onSave, onClose }: AddressPickerMo
             type="submit"
             className="ps-press rounded-xl bg-emerald-700 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800"
           >
-            Save address
+            {initial ? 'Update location' : 'Save location'}
           </button>
         </div>
       </form>
