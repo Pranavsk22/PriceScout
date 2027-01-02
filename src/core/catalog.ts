@@ -1,3 +1,4 @@
+import { HOUSEHOLD_CATALOG_EXTRAS } from './catalog-household';
 import type { Unit } from './models';
 
 export interface PackOption {
@@ -17,12 +18,16 @@ export interface GroceryCatalogItem {
   readonly typicalIntervalDays: number;
   readonly category:
     | 'Dairy'
+    | 'Bakery'
     | 'Staples'
     | 'Oil & Ghee'
     | 'Eggs & Bread'
+    | 'Breakfast'
     | 'Snacks'
     | 'Beverages'
     | 'Produce'
+    | 'Dry Fruits'
+    | 'Personal Care'
     | 'Home Care';
   readonly aliases?: readonly string[];
 }
@@ -859,4 +864,5 @@ export const INDIAN_GROCERY_CATALOG: readonly GroceryCatalogItem[] = [
     category: 'Home Care',
     aliases: ['bathroom cleaner'],
   },
+  ...HOUSEHOLD_CATALOG_EXTRAS,
 ];

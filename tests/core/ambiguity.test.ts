@@ -182,8 +182,21 @@ describe('intelligent item disambiguation & voice-to-text typo handling', () => 
     const dairyMilk = parseGroceryLine('Cadbury Dairy Milk')!;
     expect(dairyMilk.brand).toBe('Cadbury');
     const prompt = detectItemAmbiguity(dairyMilk);
-    expect(prompt?.groupId).toBe('missing-size');
-    expect(prompt?.isUnknownItem).toBe(true);
+    expect(prompt?.groupId).toBe('dairy-milk');
+    expect(prompt?.isUnknownItem).toBe(false);
+    expect(prompt?.options.some((o) => o.label.includes('Fruit & Nut'))).toBe(true);
+
+    // Additional household disambiguators
+    expect(detectItemAmbiguity(parseGroceryLine('cheese')!)?.groupId).toBe('cheese');
+    expect(detectItemAmbiguity(parseGroceryLine('paneer')!)?.groupId).toBe('paneer');
+    expect(detectItemAmbiguity(parseGroceryLine('dhal')!)?.groupId).toBe('dal');
+    expect(detectItemAmbiguity(parseGroceryLine('rice')!)?.groupId).toBe('rice');
+    expect(detectItemAmbiguity(parseGroceryLine('butter')!)?.groupId).toBe('butter');
+    expect(detectItemAmbiguity(parseGroceryLine('tea')!)?.groupId).toBe('tea-coffee');
+    expect(detectItemAmbiguity(parseGroceryLine('coffee')!)?.groupId).toBe('coffee');
+    expect(detectItemAmbiguity(parseGroceryLine('ferrero rocher')!)?.groupId).toBe(
+      'ferrero-rocher',
+    );
 
     const nonMilkLines = [
       'Cadbury Dairy Milk Silk',

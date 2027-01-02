@@ -122,4 +122,51 @@ describe('smart catalog & frequency buying patterns (local-only)', () => {
     expect(mixed?.summary).toContain('monthly');
     expect(detectBasketCadence([], [], now)).toBeNull();
   });
+
+  it('returns instant (< 20 ms) local suggestions for every core Indian household staple and typo', () => {
+    const queries = [
+      'bread',
+      'break',
+      'milk',
+      'eggs',
+      'atta',
+      'noodles',
+      'dhal',
+      'dal',
+      'curd',
+      'paneer',
+      'cheese',
+      'butter',
+      'ghee',
+      'rice',
+      'sugar',
+      'salt',
+      'oil',
+      'tea',
+      'coffee',
+      'soap',
+      'shampoo',
+      'detergent',
+      'toothpaste',
+      'biscuit',
+      'chips',
+      'cadbury dairy milk',
+      'ferrero rocher',
+      'odomos',
+      'onion',
+      'tomato',
+      'apple',
+      'badam',
+    ];
+
+    const start = performance.now();
+    for (const q of queries) {
+      const hits = getSmartItemSuggestions(q, [], Date.now(), 8).filter(
+        (s) => s.source === 'catalog',
+      );
+      expect(hits.length, `Expected local catalog hit for "${q}"`).toBeGreaterThan(0);
+    }
+    const elapsedMs = performance.now() - start;
+    expect(elapsedMs).toBeLessThan(150);
+  });
 });

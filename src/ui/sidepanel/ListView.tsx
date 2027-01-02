@@ -142,7 +142,7 @@ export function ListView({
   ).length;
 
   const smartSuggestions = useMemo(
-    () => getSmartItemSuggestions(smartQuery, purchasePatterns, Date.now(), 6),
+    () => getSmartItemSuggestions(smartQuery, purchasePatterns, Date.now(), 8),
     [smartQuery, purchasePatterns],
   );
   const hasLocalCatalogMatch = useMemo(
@@ -157,31 +157,14 @@ export function ListView({
     [smartSuggestions, hasLocalCatalogMatch],
   );
 
-  // Auto-fetch live store variants ONLY for items not already in our instant catalog
-  // (e.g. "Cadbury Dairy Milk", "Lays"). Instant staples like "Tata Salt" stay 0 ms
-  // with a calm "Search live" link instead of an unsolicited spinner.
+  // Instant 0 ms local catalog only while typing — never auto-opens slow Blinkit/Zepto
+  // background tabs. Clear any stale manual live-search results when the query shrinks.
   useEffect(() => {
     if (!onLiveSearchQuery) return;
-    const trimmed = smartQuery.trim();
-    if (trimmed.length < 3) {
+    if (smartQuery.trim().length < 3) {
       onLiveSearchQuery('');
-      return;
     }
-    if (!smartOpen || !selectedAddress || enabledStoreCount === 0 || hasLocalCatalogMatch) {
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      onLiveSearchQuery(trimmed);
-    }, 450);
-    return () => window.clearTimeout(timer);
-  }, [
-    smartQuery,
-    smartOpen,
-    selectedAddress,
-    enabledStoreCount,
-    hasLocalCatalogMatch,
-    onLiveSearchQuery,
-  ]);
+  }, [smartQuery, onLiveSearchQuery]);
 
   // Close autocomplete dropdown when clicking outside.
   useEffect(() => {
@@ -596,7 +579,7 @@ export function ListView({
               setSmartOpen(true);
             }}
             onKeyDown={handleSmartKeyDown}
-            placeholder="Search any item on Zepto (e.g. Cadbury Dairy Milk, Lays)…"
+            placeholder="Type bread, milk, eggs, atta, dal, curd, paneer, cheese…"
             role="combobox"
             aria-expanded={
               smartOpen &&
@@ -687,116 +670,118 @@ export function ListView({
                 );
               })}
 
-              {/* Universal Live Zepto / Store Catalog Section */}
-              {smartQuery.trim().length >= 3 && (
-                <li className="bg-slate-50/90 px-3 py-2">
-                  <div className="mb-1.5 flex items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-wide text-emerald-900">
-                      {smartLiveSearch?.loading && (
-                        <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
-                      )}
-                      {smartLiveSearch?.storeId
-                        ? `Live from ${STORE_CATALOG[smartLiveSearch.storeId].displayName}`
-                        : 'Live store catalog'}
-                      {smartLiveSearch && smartLiveSearch.options.length > 0 && (
-                        <span className="font-semibold text-slate-500 normal-case">
-                          ({smartLiveSearch.options.length})
-                        </span>
-                      )}
-                    </span>
-                    {onLiveSearchQuery &&
-                      selectedAddress &&
-                      enabledStoreCount > 0 &&
-                      !smartLiveSearch?.loading && (
+              {/* Optional manual live search (never runs automatically while typing) */}
+              {smartQuery.trim().length >= 3 &&
+                onLiveSearchQuery &&
+                selectedAddress &&
+                enabledStoreCount > 0 &&
+                (!hasLocalCatalogMatch ||
+                  Boolean(smartLiveSearch?.loading) ||
+                  Boolean(smartLiveSearch?.options.length) ||
+                  Boolean(smartLiveSearch?.error)) && (
+                  <li className="bg-slate-50/90 px-3 py-2">
+                    <div className="mb-1.5 flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-wide text-emerald-900">
+                        {smartLiveSearch?.loading && (
+                          <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                        )}
+                        {smartLiveSearch?.storeId
+                          ? `Live from ${STORE_CATALOG[smartLiveSearch.storeId].displayName}`
+                          : 'Optional live store search'}
+                        {smartLiveSearch && smartLiveSearch.options.length > 0 && (
+                          <span className="font-semibold text-slate-500 normal-case">
+                            ({smartLiveSearch.options.length})
+                          </span>
+                        )}
+                      </span>
+                      {!smartLiveSearch?.loading && (
                         <button
                           type="button"
                           onClick={() => onLiveSearchQuery(smartQuery.trim())}
                           className="text-[10.5px] font-semibold text-emerald-700 hover:text-emerald-900"
                         >
-                          {smartLiveSearch?.options.length ? 'Search again' : 'Search live'}
+                          {smartLiveSearch?.options.length
+                            ? 'Search again'
+                            : 'Search store live'}
                         </button>
                       )}
-                  </div>
+                    </div>
 
-                  {!selectedAddress || enabledStoreCount === 0 ? (
-                    <p className="text-[11px] text-slate-600">
-                      Set your delivery area and enable Blinkit or Zepto in Setup to see every
-                      live item.
-                    </p>
-                  ) : smartLiveSearch?.loading ? (
-                    <p className="text-[11px] text-slate-600">
-                      Checking live store for “{smartQuery.trim()}”…
-                    </p>
-                  ) : smartLiveSearch?.error ? (
-                    <p className="text-[11px] text-rose-700">{smartLiveSearch.error}</p>
-                  ) : smartLiveSearch?.options && smartLiveSearch.options.length > 0 ? (
-                    <div className="flex flex-col gap-1.5">
-                      {smartLiveSearch.options.map((opt, idx) => {
-                        const packLabel = formatPackSize(opt.packSize, opt.unit);
-                        const oos = opt.availability === 'out_of_stock';
-                        return (
-                          <button
-                            key={`${opt.productUrl}-${idx}`}
-                            type="button"
-                            onClick={() => addLiveSearchOption(opt)}
-                            className="ps-press flex items-center gap-2.5 rounded-xl border border-slate-200/90 bg-white px-2.5 py-2 text-left text-xs hover:border-emerald-500 hover:bg-emerald-50/40"
-                          >
-                            {opt.imageUrl ? (
-                              <img
-                                src={opt.imageUrl}
-                                alt=""
-                                loading="lazy"
-                                className="h-9 w-9 shrink-0 rounded-lg border border-slate-100 bg-white object-contain"
-                              />
-                            ) : (
-                              <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-[10px] font-bold text-slate-500">
-                                {smartLiveSearch.storeId
-                                  ? STORE_CATALOG[smartLiveSearch.storeId].shortName
-                                  : 'LIVE'}
-                              </span>
-                            )}
-                            <span className="min-w-0 flex-1">
-                              <span className="line-clamp-2 block text-[11.5px] font-semibold leading-snug text-slate-900">
-                                {opt.title}
-                              </span>
-                              <span className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] text-slate-500">
-                                {packLabel && <span>{packLabel}</span>}
-                                {opt.packFormat && (
-                                  <span className="rounded bg-slate-100 px-1 py-0.5 font-medium text-slate-700">
-                                    {opt.packFormat}
-                                  </span>
-                                )}
-                                {oos && (
-                                  <span className="rounded bg-rose-50 px-1 py-0.5 font-semibold text-rose-700">
-                                    Out of stock
-                                  </span>
-                                )}
-                              </span>
-                            </span>
-                            <span className="ps-tabular shrink-0 text-right">
-                              <span className="block text-[11.5px] font-bold text-emerald-900">
-                                {formatINR(opt.pricePaise)}
-                              </span>
-                              {opt.mrpPaise !== undefined && opt.mrpPaise > opt.pricePaise && (
-                                <span className="block text-[9.5px] text-slate-400 line-through">
-                                  {formatINR(opt.mrpPaise)}
+                    {smartLiveSearch?.loading ? (
+                      <p className="text-[11px] text-slate-600">
+                        Checking live store for “{smartQuery.trim()}”…
+                      </p>
+                    ) : smartLiveSearch?.error ? (
+                      <p className="text-[11px] text-rose-700">{smartLiveSearch.error}</p>
+                    ) : smartLiveSearch?.options && smartLiveSearch.options.length > 0 ? (
+                      <div className="flex flex-col gap-1.5">
+                        {smartLiveSearch.options.map((opt, idx) => {
+                          const packLabel = formatPackSize(opt.packSize, opt.unit);
+                          const oos = opt.availability === 'out_of_stock';
+                          return (
+                            <button
+                              key={`${opt.productUrl}-${idx}`}
+                              type="button"
+                              onClick={() => addLiveSearchOption(opt)}
+                              className="ps-press flex items-center gap-2.5 rounded-xl border border-slate-200/90 bg-white px-2.5 py-2 text-left text-xs hover:border-emerald-500 hover:bg-emerald-50/40"
+                            >
+                              {opt.imageUrl ? (
+                                <img
+                                  src={opt.imageUrl}
+                                  alt=""
+                                  loading="lazy"
+                                  className="h-9 w-9 shrink-0 rounded-lg border border-slate-100 bg-white object-contain"
+                                />
+                              ) : (
+                                <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-[10px] font-bold text-slate-500">
+                                  {smartLiveSearch.storeId
+                                    ? STORE_CATALOG[smartLiveSearch.storeId].shortName
+                                    : 'LIVE'}
                                 </span>
                               )}
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  ) : smartLiveSearch?.note ? (
-                    <p className="text-[11px] text-slate-500">{smartLiveSearch.note}</p>
-                  ) : hasLocalCatalogMatch ? (
-                    <p className="text-[11px] text-slate-500">
-                      Instant match ready above. Tap <strong>Search live</strong> to check more
-                      variants.
-                    </p>
-                  ) : null}
-                </li>
-              )}
+                              <span className="min-w-0 flex-1">
+                                <span className="line-clamp-2 block text-[11.5px] font-semibold leading-snug text-slate-900">
+                                  {opt.title}
+                                </span>
+                                <span className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] text-slate-500">
+                                  {packLabel && <span>{packLabel}</span>}
+                                  {opt.packFormat && (
+                                    <span className="rounded bg-slate-100 px-1 py-0.5 font-medium text-slate-700">
+                                      {opt.packFormat}
+                                    </span>
+                                  )}
+                                  {oos && (
+                                    <span className="rounded bg-rose-50 px-1 py-0.5 font-semibold text-rose-700">
+                                      Out of stock
+                                    </span>
+                                  )}
+                                </span>
+                              </span>
+                              <span className="ps-tabular shrink-0 text-right">
+                                <span className="block text-[11.5px] font-bold text-emerald-900">
+                                  {formatINR(opt.pricePaise)}
+                                </span>
+                                {opt.mrpPaise !== undefined &&
+                                  opt.mrpPaise > opt.pricePaise && (
+                                    <span className="block text-[9.5px] text-slate-400 line-through">
+                                      {formatINR(opt.mrpPaise)}
+                                    </span>
+                                  )}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : smartLiveSearch?.note ? (
+                      <p className="text-[11px] text-slate-500">{smartLiveSearch.note}</p>
+                    ) : (
+                      <p className="text-[11px] text-slate-500">
+                        Add directly above, or tap <strong>Search store live</strong> for rare
+                        items.
+                      </p>
+                    )}
+                  </li>
+                )}
             </ul>
           )}
         </div>
