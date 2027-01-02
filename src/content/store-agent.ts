@@ -211,6 +211,7 @@ function readZeptoLocationText(): string {
         fallbackShortLabel = parentText;
       }
     } else if (
+      el.closest('header') &&
       selfText.length >= 3 &&
       selfText.length <= 120 &&
       /\b(select\s+location|set\s+location|deliver(?:ing)?\s+to|home|work|office)\b/i.test(
@@ -383,6 +384,7 @@ function findLocationTrigger(storeId: StoreId): HTMLElement | null {
     } else if (
       storeId === 'zepto' &&
       !fallbackSavedLabelTrigger &&
+      el.closest('header') &&
       text.length <= 48 &&
       /^(home|work|office|other)(?:\b|\s)/i.test(text) &&
       !/\b(cart|login|sign\s*in|profile|account|menu|toys|fresh)\b/i.test(text)
@@ -520,35 +522,48 @@ function findBestLocationSuggestion(
   targetPinCode: string,
   targetAddressText?: string,
 ): HTMLElement | null {
-  const options = [...document.querySelectorAll(suggestionSelector)];
-  const pinMatching: Array<{ el: HTMLElement; text: string }> = [];
-  const localityMatching: Array<{ el: HTMLElement; text: string }> = [];
+  const rawOptions = [...document.querySelectorAll(suggestionSelector)];
   const localityTokens = extractSpecificLocalityTokens(targetAddressText);
+  const collectMatching = (elements: Element[]) => {
+    const pinHits: Array<{ el: HTMLElement; text: string }> = [];
+    const locHits: Array<{ el: HTMLElement; text: string }> = [];
+    for (const opt of elements) {
+      if (opt === input || opt.contains(input)) continue;
+      if (opt.closest('nav, header, footer') && opt.children.length > 4) continue;
+      const aria = cleanText(opt.getAttribute('aria-label'), 80);
+      if (/\b(close|back|clear|cancel)\b/i.test(aria)) continue;
+      const text = stripZeroWidth(extractSpacedText(opt, 220));
+      if (text.length < 6 || text.length > 220) continue;
+      if (
+        /\b(use current location|detect my location|enable location|add new address|search a new address|saved address)\b/i.test(
+          text,
+        )
+      ) {
+        continue;
+      }
+      if (text.includes(targetPinCode)) {
+        pinHits.push({ el: opt as HTMLElement, text });
+      } else if (
+        localityTokens.length > 0 &&
+        // Never match bare single-word saved-address labels like "Home"
+        /[,\s]/.test(text) &&
+        localityTokens.some((tok) => text.toLowerCase().includes(tok))
+      ) {
+        locHits.push({ el: opt as HTMLElement, text });
+      }
+    }
+    return { pinHits, locHits };
+  };
 
-  for (const opt of options) {
-    if (opt === input || opt.contains(input)) continue;
-    if (opt.closest('nav, header, footer') && opt.children.length > 4) continue;
-    const aria = cleanText(opt.getAttribute('aria-label'), 80);
-    if (/\b(close|back|clear|cancel)\b/i.test(aria)) continue;
-    const text = stripZeroWidth(extractSpacedText(opt, 220));
-    if (text.length < 6 || text.length > 220) continue;
-    if (
-      /\b(use current location|detect my location|enable location|add new address|search a new address|saved address)\b/i.test(
-        text,
-      )
-    ) {
-      continue;
-    }
-    if (text.includes(targetPinCode)) {
-      pinMatching.push({ el: opt as HTMLElement, text });
-    } else if (
-      localityTokens.length > 0 &&
-      // Never match bare single-word saved-address labels like "Home"
-      /[,\s]/.test(text) &&
-      localityTokens.some((tok) => text.toLowerCase().includes(tok))
-    ) {
-      localityMatching.push({ el: opt as HTMLElement, text });
-    }
+  let { pinHits: pinMatching, locHits: localityMatching } = collectMatching(rawOptions);
+  // Live Zepto renders autocomplete predictions as plain nested <div>s with no ARIA role or hashed class guarantee.
+  if (storeId === 'zepto' && pinMatching.length === 0 && localityMatching.length === 0) {
+    const dialogPlainNodes = [
+      ...document.querySelectorAll(
+        '[role="dialog"] div, [role="dialog"] span, [role="dialog"] p',
+      ),
+    ];
+    ({ pinHits: pinMatching, locHits: localityMatching } = collectMatching(dialogPlainNodes));
   }
 
   const matching = pinMatching.length > 0 ? pinMatching : localityMatching;
@@ -1207,6 +1222,15 @@ function hasVerifiedInstamartSoldOutBadge(container: Element): boolean {
   return false;
 }
 
+function hasCssBeforeRupee(el: Element): boolean {
+  try {
+    const content = window.getComputedStyle(el, '::before').content;
+    return Boolean(content && (content.includes('₹') || /\\?20b9/i.test(content)));
+  } catch {
+    return false;
+  }
+}
+
 function collectInstamartCardsByPriceFallback(): Element[] {
   const root = document.querySelector(INSTAMART_SELECTORS.mainRoot) ?? document.body;
   const priceAnchors: Element[] = [...root.querySelectorAll(INSTAMART_SELECTORS.sellingPrice)];
@@ -1226,6 +1250,17 @@ function collectInstamartCardsByPriceFallback(): Element[] {
         }
       }
       node = walker.nextNode();
+    }
+  }
+  if (priceAnchors.length === 0) {
+    // Live Instamart injects "₹" solely via CSS ::before { content: "\20B9"; }.
+    for (const el of root.querySelectorAll('div, span')) {
+      if (el.children.length > 0 || priceAnchors.length >= 80) continue;
+      if (el.closest('header, nav, footer, aside')) continue;
+      const raw = cleanText(el.textContent, 20);
+      if (/^\d[\d,]*(?:\.\d{1,2})?$/.test(raw) && hasCssBeforeRupee(el)) {
+        priceAnchors.push(el);
+      }
     }
   }
 
@@ -1281,7 +1316,9 @@ function collectInstamartCards(): Element[] {
         const text = cleanText(current.textContent, 780);
         if (text.length > 760) break;
         if (current.querySelectorAll(INSTAMART_SELECTORS.productTitleExact).length > 1) break;
-        const hasPrice = /₹\s*[\d,]+/.test(text);
+        const hasPrice =
+          /₹\s*[\d,]+/.test(text) ||
+          current.querySelector(INSTAMART_SELECTORS.sellingPrice) !== null;
         if (hasPrice) {
           if (current.querySelector('img')) {
             pricedWithImg = current;
@@ -1362,9 +1399,10 @@ export function readGenericStoreCardsFromDom(storeId: StoreId) {
     const dataId = node.getAttribute('data-id') || undefined;
     const rawInner = readableElementText(node, 480, ' ');
     const rawSpaced = extractSpacedText(node, 480);
-    // In background/hidden tabs Instamart's innerText can drop price siblings while textContent retains ₹.
+    // In background/hidden tabs Instamart's innerText can drop price siblings while textContent retains text.
     const cardText =
-      storeId === 'instamart' && !/₹\s*[\d,]/.test(rawInner) && /₹\s*[\d,]/.test(rawSpaced)
+      storeId === 'instamart' &&
+      (!/₹\s*[\d,]/.test(rawInner) || rawInner.length < rawSpaced.length * 0.7)
         ? rawSpaced
         : rawInner;
 
@@ -1381,16 +1419,46 @@ export function readGenericStoreCardsFromDom(storeId: StoreId) {
         inferCardTitle(node, imgAlt) ||
         imgAlt ||
         undefined;
+      const sellingPriceEl = node.querySelector(INSTAMART_SELECTORS.sellingPrice);
       if (!sellingPriceText) {
-        const sp = cleanText(
-          node.querySelector(INSTAMART_SELECTORS.sellingPrice)?.textContent,
-          24,
-        );
+        const sp = cleanText(sellingPriceEl?.textContent, 24);
         const spMatch = sp.match(/₹?\s*[\d,]+(?:\.\d{1,2})?/);
         if (spMatch?.[0] && /\d/.test(spMatch[0])) {
           sellingPriceText = spMatch[0].trim().startsWith('₹')
             ? spMatch[0].trim()
             : `₹${spMatch[0].trim()}`;
+        } else {
+          // Fallback for renamed classes where "₹" is rendered only via CSS ::before.
+          for (const el of node.querySelectorAll('div, span')) {
+            if (el.children.length > 0) continue;
+            const raw = cleanText(el.textContent, 20);
+            if (
+              /^\d[\d,]*(?:\.\d{1,2})?$/.test(raw) &&
+              hasCssBeforeRupee(el) &&
+              !isElementStrikethrough(el, node)
+            ) {
+              sellingPriceText = `₹${raw}`;
+              break;
+            }
+          }
+        }
+      }
+      // Live Instamart MRP siblings also render "₹" via CSS ::before and may carry aria-hidden.
+      if (!mrpText) {
+        const strikeEls = node.querySelectorAll('del, s, [style*="line-through"], div, span');
+        for (const el of strikeEls) {
+          if (el.children.length > 1) continue;
+          if (sellingPriceEl && (el === sellingPriceEl || sellingPriceEl.contains(el)))
+            continue;
+          const raw = cleanText(el.textContent, 24);
+          if (!/^₹?\s*[\d,]+(?:\.\d{1,2})?$/.test(raw)) continue;
+          if (isElementStrikethrough(el, node)) {
+            const num = raw.replace(/^₹\s*/, '').trim();
+            if (num && /\d/.test(num)) {
+              mrpText = `₹${num}`;
+              break;
+            }
+          }
         }
       }
       if (!packText) {

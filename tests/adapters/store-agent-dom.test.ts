@@ -1009,4 +1009,119 @@ describe('store-agent live DOM extraction & auto-PIN tests (happy-dom)', () => {
     expect(failed.matchesTarget).toBe(false);
     expect(failed.mismatchReason).toContain('no_suggestion');
   }, 10_000);
+
+  it('parses live Swiggy Instamart cards where ₹ is injected solely via CSS ::before and MRP has line-through', () => {
+    document.body.innerHTML = `
+      <main>
+        <div class="im-card-live">
+          <img alt="Hellmanns Smoky Tandoori Mayonnaise" src="https://cdn.example.com/h.png" />
+          <div class="_2zIRo _3CyJz" aria-label="Delivery in 9 MINS"></div>
+          <div class="sc-gEvEer iPErou _1lbNR">Hellmanns Smoky Tandoori Mayonnaise</div>
+          <div>85 g</div>
+          <div class="sc-gEvEer fJqAlq R-2Yy">16% OFF</div>
+          <div class="im-prices">
+            <div class="sc-gEvEer iQcBUp _2jn41">42</div>
+            <div style="text-decoration-line: line-through">50</div>
+          </div>
+        </div>
+        <div class="im-card-live">
+          <img alt="Ferrero Rocher Gift Pack (4 Pieces)" src="https://cdn.example.com/fr.png" />
+          <div class="_2zIRo _3CyJz" aria-label="Delivery in 9 MINS"></div>
+          <div class="sc-gEvEer iPErou _1lbNR">Ferrero Rocher Gift Pack (4 Pieces)</div>
+          <div>50 g</div>
+          <div class="sc-gEvEer fJqAlq R-2Yy">3% OFF</div>
+          <div class="im-prices">
+            <div class="sc-gEvEer iQcBUp _2jn41">173</div>
+            <div style="text-decoration-line: line-through">179</div>
+          </div>
+        </div>
+      </main>
+    `;
+
+    const raw = readGenericStoreCardsFromDom('instamart');
+    expect(raw).toHaveLength(2);
+    const parsed = parseInstamartCards(raw, 9);
+    expect(parsed).toHaveLength(2);
+    expect(parsed[0]).toMatchObject({
+      storeId: 'instamart',
+      title: 'Hellmanns Smoky Tandoori Mayonnaise',
+      pricePaise: 4200,
+      mrpPaise: 5000,
+      packSize: 85,
+      unit: 'g',
+      availability: 'available',
+    });
+    expect(parsed[1]).toMatchObject({
+      storeId: 'instamart',
+      title: 'Ferrero Rocher Gift Pack (4 Pieces)',
+      pricePaise: 17300,
+      mrpPaise: 17900,
+      packSize: 50,
+      unit: 'g',
+      availability: 'available',
+    });
+  });
+
+  it('switches live Zepto header (skipping category tab "Home") via plain nested div suggestion and Confirm Action', async () => {
+    document.body.innerHTML = `
+      <header>
+        <button aria-haspopup="dialog" id="zep-header-loc">
+          <h3>Sample Label - Sample Area, Chennai, Tamil Nadu 600001, India</h3>
+        </button>
+      </header>
+      <nav>
+        <button id="decoy-home-tab">Home</button>
+      </nav>
+      <div id="zep-modal-root"></div>
+      <div id="zep-confirm-root"></div>
+    `;
+
+    let decoyClicked = false;
+    let confirmed = false;
+    document.getElementById('decoy-home-tab')!.addEventListener('click', () => {
+      decoyClicked = true;
+    });
+    document.getElementById('zep-header-loc')!.addEventListener('click', () => {
+      document.getElementById('zep-modal-root')!.innerHTML = `
+        <div role="dialog" aria-label="Your Location">
+          <input type="text" placeholder="Search a new address" id="zep-search-box" />
+          <div>Saved Addresses</div>
+          <div id="zep-plain-results"></div>
+        </div>
+      `;
+      const input = document.getElementById('zep-search-box') as HTMLInputElement;
+      input.addEventListener('input', () => {
+        if (input.value === '600020') {
+          document.getElementById('zep-plain-results')!.innerHTML = `
+            <div id="zep-plain-row">
+              <div>Chennai</div>
+              <div>Chennai, Tamil Nadu 600020, India</div>
+            </div>
+          `;
+          document.getElementById('zep-plain-row')!.addEventListener('click', () => {
+            document.getElementById('zep-confirm-root')!.innerHTML = `
+              <div>
+                <p>Location Information</p>
+                <p>Ward 176</p>
+                <button aria-label="Confirm Action" id="zep-confirm-btn">Confirm &amp; Continue</button>
+              </div>
+            `;
+            document.getElementById('zep-confirm-btn')!.addEventListener('click', () => {
+              confirmed = true;
+              document.getElementById('zep-header-loc')!.innerHTML =
+                '<h3>Ward 176 - Ward 176, Chennai, Tamil Nadu</h3>';
+              document.getElementById('zep-modal-root')!.innerHTML = '';
+              document.getElementById('zep-confirm-root')!.innerHTML = '';
+            });
+          });
+        }
+      });
+    });
+
+    const loc = await handleGetLocation('zepto', '600020', 'Example Locality, Chennai');
+    expect(decoyClicked).toBe(false);
+    expect(confirmed).toBe(true);
+    expect(loc).toMatchObject({ matchesTarget: true, pinCode: '600020' });
+    expect(loc.text).toContain('Ward 176');
+  });
 });
