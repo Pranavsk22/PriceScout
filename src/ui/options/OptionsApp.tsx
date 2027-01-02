@@ -35,6 +35,15 @@ import { AddressPickerModal } from '../components/AddressPickerModal';
 import { StoreBadge } from '../components/StoreBadge';
 import { formatCount } from '../utils/format';
 
+const FRIENDLY_STORE_NOTES: Readonly<Record<StoreId, string>> = {
+  zepto: 'Checks prices automatically using your PIN code.',
+  blinkit: 'Checks prices automatically using your PIN code.',
+  instamart: 'Checks prices automatically. Sign in once on Swiggy if prompted.',
+  bigbasket: 'Checks prices automatically using your PIN code.',
+  amazon: 'Checks Amazon.in Fresh if it delivers to your PIN code.',
+  flipkart: 'Checks Flipkart Grocery for your PIN code.',
+};
+
 export function OptionsApp() {
   const [settings, setSettings] = useState<AppSettings>(createDefaultSettings);
   const [addresses, setAddresses] = useState<Address[]>([]);
@@ -298,7 +307,11 @@ export function OptionsApp() {
                     <div className="flex flex-wrap items-center gap-2">
                       <StoreBadge storeId={storeId} />
                       <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-700">
-                        {settings.simulationMode ? 'Simulated' : st.mode.replace('_', ' ')}
+                        {settings.simulationMode
+                          ? 'Sample'
+                          : st.mode === 'live'
+                            ? 'Auto-check'
+                            : 'Open app only'}
                       </span>
                       {!settings.simulationMode && hasPerm && (
                         <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-800">
@@ -311,7 +324,9 @@ export function OptionsApp() {
                         </span>
                       )}
                     </div>
-                    <p className="mt-1 text-[11px] text-slate-500">{meta.phaseNote}</p>
+                    <p className="mt-1 text-[11px] text-slate-500">
+                      {FRIENDLY_STORE_NOTES[storeId]}
+                    </p>
                     {membership && (
                       <label className="mt-1 inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-slate-700">
                         <input
@@ -360,12 +375,8 @@ export function OptionsApp() {
                         }}
                         className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-800"
                       >
-                        <option value="live">
-                          {storeId === 'zepto' || storeId === 'blinkit'
-                            ? 'Live'
-                            : 'Live (Phase 4 beta)'}
-                        </option>
-                        <option value="link_only">Link only</option>
+                        <option value="live">Auto-check prices</option>
+                        <option value="link_only">Open app only</option>
                       </select>
                     )}
                     <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium">

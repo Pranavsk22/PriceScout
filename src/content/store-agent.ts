@@ -529,7 +529,7 @@ function findBestLocationSuggestion(
     const locHits: Array<{ el: HTMLElement; text: string }> = [];
     for (const opt of elements) {
       if (opt === input || opt.contains(input)) continue;
-      if (opt.closest('nav, header, footer') && opt.children.length > 4) continue;
+      if (opt.closest('nav, header, footer')) continue;
       const aria = cleanText(opt.getAttribute('aria-label'), 80);
       if (/\b(close|back|clear|cancel)\b/i.test(aria)) continue;
       const text = stripZeroWidth(extractSpacedText(opt, 220));
@@ -557,13 +557,18 @@ function findBestLocationSuggestion(
 
   let { pinHits: pinMatching, locHits: localityMatching } = collectMatching(rawOptions);
   // Live Zepto renders autocomplete predictions as plain nested <div>s with no ARIA role or hashed class guarantee.
-  if (storeId === 'zepto' && pinMatching.length === 0 && localityMatching.length === 0) {
+  if (storeId === 'zepto' && pinMatching.length === 0) {
     const dialogPlainNodes = [
       ...document.querySelectorAll(
         '[role="dialog"] div, [role="dialog"] span, [role="dialog"] p',
       ),
     ];
-    ({ pinHits: pinMatching, locHits: localityMatching } = collectMatching(dialogPlainNodes));
+    const dialogMatches = collectMatching(dialogPlainNodes);
+    if (dialogMatches.pinHits.length > 0) {
+      pinMatching = dialogMatches.pinHits;
+    } else if (localityMatching.length === 0) {
+      localityMatching = dialogMatches.locHits;
+    }
   }
 
   const matching = pinMatching.length > 0 ? pinMatching : localityMatching;
@@ -583,12 +588,13 @@ function findBestLocationSuggestion(
   return candidates[0]!.el;
 }
 
-type AutoLocationStepFailure = 'no_trigger' | 'no_input' | 'no_suggestion';
+type AutoLocationStepFailure = 'no_trigger' | 'no_input' | 'no_suggestion' | 'confirm_missing';
 
 const AUTO_LOCATION_FAILURE_COPY: Readonly<Record<AutoLocationStepFailure, string>> = {
   no_trigger: 'could not find location button',
   no_input: 'could not find PIN search box',
   no_suggestion: 'no matching location suggestion appeared',
+  confirm_missing: 'could not click Confirm & Continue',
 };
 
 async function tryAutoSelectLocationDetailed(
@@ -696,32 +702,38 @@ async function tryAutoSelectLocationDetailed(
   assertNotCheckoutAction(matchEl.textContent ?? '');
   matchEl.click();
 
-  // Zepto opens a separate "Location Information" overlay with "Confirm & Continue" (aria-label="Confirm Action").
+  // Zepto opens a separate "Location Information" map overlay whose "Confirm & Continue"
+  // button (aria-label="Confirm Action") may take several seconds to mount & enable.
+  const findEnabledConfirmButton = (): HTMLElement | null => {
+    const isEnabled = (el: Element): boolean =>
+      !(el as HTMLButtonElement).disabled && el.getAttribute('aria-disabled') !== 'true';
+    if (storeId === 'zepto') {
+      const directConfirm = document.querySelector(
+        ZEPTO_SELECTORS.locationConfirm,
+      ) as HTMLElement | null;
+      if (directConfirm && isEnabled(directConfirm)) return directConfirm;
+    }
+    const buttons = document.querySelectorAll('button, [role="button"]');
+    for (const btn of buttons) {
+      if (!isEnabled(btn)) continue;
+      const label = cleanText(btn.textContent, 60);
+      const aria = cleanText(btn.getAttribute('aria-label'), 60);
+      if (
+        /^(confirm(\s*&\s*continue|\s+location|\s+address)?|use this location|done)$/i.test(
+          label,
+        ) ||
+        /^confirm\s+action$/i.test(aria)
+      ) {
+        return btn as HTMLElement;
+      }
+    }
+    return null;
+  };
+
   const confirmBtn = await waitForValue(
-    () => {
-      if (storeId === 'zepto') {
-        const directConfirm = document.querySelector(
-          ZEPTO_SELECTORS.locationConfirm,
-        ) as HTMLElement | null;
-        if (directConfirm) return directConfirm;
-      }
-      const buttons = document.querySelectorAll('button, [role="button"]');
-      for (const btn of buttons) {
-        const label = cleanText(btn.textContent, 60);
-        const aria = cleanText(btn.getAttribute('aria-label'), 60);
-        if (
-          /^(confirm(\s*&\s*continue|\s+location|\s+address)?|use this location|done)$/i.test(
-            label,
-          ) ||
-          /^confirm\s+action$/i.test(aria)
-        ) {
-          return btn as HTMLElement;
-        }
-      }
-      return null;
-    },
-    storeId === 'zepto' ? 4_000 : 1_500,
-    200,
+    findEnabledConfirmButton,
+    storeId === 'zepto' ? 9_000 : 1_500,
+    250,
   );
 
   if (confirmBtn) {
@@ -729,7 +741,20 @@ async function tryAutoSelectLocationDetailed(
       confirmBtn.textContent ?? confirmBtn.getAttribute('aria-label') ?? '',
     );
     confirmBtn.click();
-    await new Promise((resolve) => setTimeout(resolve, 800));
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    if (storeId === 'zepto') {
+      // Retry once if the map overlay stayed open while zmaps finished binding its handler.
+      const stillOpen = findEnabledConfirmButton();
+      if (stillOpen) {
+        assertNotCheckoutAction(
+          stillOpen.textContent ?? stillOpen.getAttribute('aria-label') ?? '',
+        );
+        stillOpen.click();
+        await new Promise((resolve) => setTimeout(resolve, 800));
+      }
+    }
+  } else if (storeId === 'zepto') {
+    return { ok: false, reason: 'confirm_missing' };
   } else {
     await new Promise((resolve) => setTimeout(resolve, 600));
   }
@@ -1609,12 +1634,13 @@ export async function handleGetLocation(
   storeId: StoreId,
   targetPinCode: string,
   targetAddressText: string,
+  wakeAttempted = false,
 ): Promise<StoreLocation> {
   const storeName = getStoreDisplayName(storeId);
   const startedAt = Date.now();
   // Prefer a hydrated header value containing a 6-digit PIN; only accept a short label
   // (like "Home") after ~2.2 s so late SPA hydration gets time to reveal the PIN first.
-  let rawLocation = await waitForValue(() => {
+  const polledLocation = await waitForValue<string | 'HIDDEN_TAB_STALL'>(() => {
     const val = readLocationTextForStore(storeId);
     if (!val) {
       // Swiggy homepage renders input#location immediately with no location header — don't stall.
@@ -1624,6 +1650,16 @@ export async function handleGetLocation(
         ) as HTMLInputElement | null;
         if (input && !input.value.trim()) return '';
       }
+      // Background tabs can freeze Next.js/React completely blank on Zepto & Instamart.
+      if (
+        !wakeAttempted &&
+        (storeId === 'zepto' || storeId === 'instamart') &&
+        document.visibilityState === 'hidden' &&
+        (document.body?.innerText ?? '').trim().length < 200 &&
+        Date.now() - startedAt >= 1_500
+      ) {
+        return 'HIDDEN_TAB_STALL';
+      }
       return null;
     }
     if (/\b[1-9]\d{5}\b/.test(val)) return val;
@@ -1631,6 +1667,11 @@ export async function handleGetLocation(
     return null;
   }, 5_000);
 
+  if (polledLocation === 'HIDDEN_TAB_STALL') {
+    throw new Error('HIDDEN_TAB_STALL');
+  }
+
+  let rawLocation: string | null = polledLocation;
   if (!rawLocation) {
     rawLocation = readLocationTextForStore(storeId) || null;
   }
@@ -1960,6 +2001,7 @@ export async function handleSearch(
   storeId: StoreId,
   query?: string,
   preferInPageSearch?: boolean,
+  wakeAttempted = false,
 ): Promise<Listing[]> {
   const sample = pageBodySample();
   if (detectBlockInterstitial(document.title, sample)) {
@@ -1982,8 +2024,9 @@ export async function handleSearch(
         return valid.length > 0 ? valid : null;
       }
       // Confirmed live on www.zepto.com/search: cold-loading /search while hidden freezes
-      // Next.js at bodyLen=0..336. Fail fast so the bridge wakes the tab in an unfocused popup.
+      // Next.js at bodyLen=0..336. Fail fast once so the bridge wakes the tab in an unfocused popup.
       if (
+        !wakeAttempted &&
         document.visibilityState === 'hidden' &&
         (document.body?.innerText ?? '').trim().length < 400 &&
         Date.now() - startedAt >= 1_000
@@ -2013,6 +2056,7 @@ export async function handleSearch(
         return valid.length > 0 ? valid : null;
       }
       if (
+        !wakeAttempted &&
         document.visibilityState === 'hidden' &&
         (document.body?.innerText ?? '').trim().length < 400 &&
         Date.now() - startedAt >= 1_200
@@ -2055,6 +2099,7 @@ export async function handleSearch(
       return valid.length > 0 ? valid : null;
     }
     if (
+      !wakeAttempted &&
       storeId === 'instamart' &&
       document.visibilityState === 'hidden' &&
       (document.body?.innerText ?? '').trim().length < 400 &&
@@ -2269,12 +2314,18 @@ async function dispatchCommand(request: StoreContentRequest): Promise<StoreConte
           request.storeId,
           request.targetPinCode,
           request.targetAddressText,
+          request.wakeAttempted,
         ),
       };
     case 'PS_STORE_SEARCH':
       return {
         ok: true,
-        data: await handleSearch(request.storeId, request.query, request.preferInPageSearch),
+        data: await handleSearch(
+          request.storeId,
+          request.query,
+          request.preferInPageSearch,
+          request.wakeAttempted,
+        ),
       };
     case 'PS_STORE_GET_FEES':
       return { ok: true, data: handleGetFeeRules(request.storeId) };

@@ -129,14 +129,28 @@ export function SidePanelApp({ layout = 'sidepanel' }: SidePanelAppProps) {
         ? prev
         : (loadedAddresses[0]?.id ?? null),
     );
+    // Auto-mark onboarding complete for returning users who already saved an address and enabled apps.
+    let effectiveSettings = loadedSettings;
+    if (!loadedSettings.onboardingCompleted && loadedAddresses.length > 0) {
+      const granted = await getGrantedStoreIds().catch(() => []);
+      const grantedSet = new Set(granted);
+      const hasReadyStore = ALL_STORE_IDS.some(
+        (id) => loadedSettings.stores[id].enabled && grantedSet.has(id),
+      );
+      if (hasReadyStore) {
+        effectiveSettings = { ...loadedSettings, onboardingCompleted: true };
+        setSettings(effectiveSettings);
+        void saveSettings(effectiveSettings);
+      }
+    }
     // Reconcile actual Chrome permissions gently without ever erasing saved preferences.
-    if (loadedSettings.onboardingCompleted && !loadedSettings.simulationMode) {
+    if (effectiveSettings.onboardingCompleted && !effectiveSettings.simulationMode) {
       const granted = await getGrantedStoreIds().catch(() => [...ALL_STORE_IDS]);
       const grantedSet = new Set(granted);
       const missing = ALL_STORE_IDS.filter(
         (id) =>
-          loadedSettings.stores[id].enabled &&
-          loadedSettings.stores[id].mode === 'live' &&
+          effectiveSettings.stores[id].enabled &&
+          effectiveSettings.stores[id].mode === 'live' &&
           !grantedSet.has(id),
       );
       setMissingPermStores(missing);

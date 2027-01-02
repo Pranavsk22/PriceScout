@@ -15,6 +15,7 @@ export const storeContentRequestSchema = z.discriminatedUnion('cmd', [
     storeId: storeIdSchema,
     targetPinCode: z.string().regex(/^\d{6}$/),
     targetAddressText: z.string(),
+    wakeAttempted: z.boolean().optional(),
   }),
   z.object({
     cmd: z.literal('PS_STORE_SEARCH'),
@@ -22,6 +23,7 @@ export const storeContentRequestSchema = z.discriminatedUnion('cmd', [
     item: requestedItemSchema,
     query: z.string().optional(),
     preferInPageSearch: z.boolean().optional(),
+    wakeAttempted: z.boolean().optional(),
   }),
   z.object({
     cmd: z.literal('PS_STORE_GET_FEES'),

@@ -238,9 +238,13 @@ export function createChromeLiveTabBridge(tabTracker: OwnedTabTracker): LiveTabB
             /timed out/i.test(msg))
         ) {
           const moved = await ensureBackgroundVisibleTab(tabId, movedTabIds, tabTracker);
+          const retryRequest: StoreContentRequest =
+            request.cmd === 'PS_STORE_GET_LOCATION' || request.cmd === 'PS_STORE_SEARCH'
+              ? { ...request, wakeAttempted: true }
+              : request;
           try {
             return await withTimeout(
-              sendStoreCommand<T>(tabId, request),
+              sendStoreCommand<T>(tabId, retryRequest),
               COMMAND_TIMEOUT_MS,
               `Store command ${request.cmd}`,
             );
@@ -250,7 +254,7 @@ export function createChromeLiveTabBridge(tabTracker: OwnedTabTracker): LiveTabB
             if (moved && /HIDDEN_TAB_STALL/i.test(retryMsg)) {
               await delay(2_000);
               return withTimeout(
-                sendStoreCommand<T>(tabId, request),
+                sendStoreCommand<T>(tabId, retryRequest),
                 COMMAND_TIMEOUT_MS,
                 `Store command ${request.cmd}`,
               );

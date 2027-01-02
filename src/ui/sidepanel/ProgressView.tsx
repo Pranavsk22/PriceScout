@@ -200,6 +200,12 @@ export function ProgressView({
                   }`}
                 >
                   {state.errorMessage}
+                  {isRunning &&
+                    (state.status === 'wrong_address' || state.status === 'failed') && (
+                      <span className="mt-1 block text-slate-400">
+                        Retry will appear once the current check finishes.
+                      </span>
+                    )}
                 </p>
               )}
 

@@ -1124,4 +1124,85 @@ describe('store-agent live DOM extraction & auto-PIN tests (happy-dom)', () => {
     expect(loc).toMatchObject({ matchesTarget: true, pinCode: '600020' });
     expect(loc.text).toContain('Ward 176');
   });
+
+  it('throws HIDDEN_TAB_STALL in handleGetLocation when Zepto is blank and hidden (skips when wakeAttempted=true)', async () => {
+    document.body.innerHTML = `<div id="empty-root"></div>`;
+    Object.defineProperty(document, 'visibilityState', {
+      value: 'hidden',
+      configurable: true,
+    });
+    try {
+      await expect(
+        handleGetLocation('zepto', '600020', 'Example Locality, Chennai', false),
+      ).rejects.toThrow('HIDDEN_TAB_STALL');
+
+      const afterWake = await handleGetLocation(
+        'zepto',
+        '600020',
+        'Example Locality, Chennai',
+        true,
+      );
+      expect(afterWake.matchesTarget).toBe(false);
+      expect(afterWake.mismatchReason).toContain('no_trigger');
+    } finally {
+      Object.defineProperty(document, 'visibilityState', {
+        value: 'visible',
+        configurable: true,
+      });
+    }
+  }, 12_000);
+
+  it('waits for Zepto Confirm & Continue button to become enabled before clicking', async () => {
+    document.body.innerHTML = `
+      <header>
+        <button aria-haspopup="dialog" id="zep-loc-dis">
+          <h3>Sample Label - Example, 600001</h3>
+        </button>
+      </header>
+      <div id="zep-dis-modal"></div>
+    `;
+
+    let confirmed = false;
+    document.getElementById('zep-loc-dis')!.addEventListener('click', () => {
+      document.getElementById('zep-dis-modal')!.innerHTML = `
+        <div role="dialog">
+          <input type="text" placeholder="Search a new address" id="zep-dis-input" />
+          <div id="zep-dis-rows"></div>
+        </div>
+      `;
+      const input = document.getElementById('zep-dis-input') as HTMLInputElement;
+      input.addEventListener('input', () => {
+        if (input.value === '600020') {
+          document.getElementById('zep-dis-rows')!.innerHTML = `
+            <div id="zep-dis-row">Chennai, Tamil Nadu 600020, India</div>
+          `;
+          document.getElementById('zep-dis-row')!.addEventListener('click', () => {
+            document.getElementById('zep-dis-modal')!.innerHTML = `
+              <button aria-label="Confirm Action" id="zep-dis-confirm" disabled>Confirm &amp; Continue</button>
+            `;
+            setTimeout(() => {
+              const btn = document.getElementById(
+                'zep-dis-confirm',
+              ) as HTMLButtonElement | null;
+              if (btn) {
+                btn.disabled = false;
+                btn.removeAttribute('disabled');
+              }
+            }, 600);
+            document.getElementById('zep-dis-confirm')!.addEventListener('click', () => {
+              confirmed = true;
+              document.getElementById('zep-loc-dis')!.innerHTML =
+                '<h3>Ward 176 - Chennai, Tamil Nadu</h3>';
+              document.getElementById('zep-dis-modal')!.innerHTML = '';
+            });
+          });
+        }
+      });
+    });
+
+    const loc = await handleGetLocation('zepto', '600020', 'Example Locality, Chennai');
+    expect(loc.mismatchReason).toBeUndefined();
+    expect(loc).toMatchObject({ matchesTarget: true, pinCode: '600020' });
+    expect(confirmed).toBe(true);
+  }, 10_000);
 });
