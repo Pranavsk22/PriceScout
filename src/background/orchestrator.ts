@@ -744,7 +744,16 @@ export class ComparisonOrchestrator {
           run.stores[storeId].currentItemName = item.name;
         });
 
-        const result = await this.searchOneItem(adapter, queue, item);
+        const retryLogs: RunLogEntry[] = [];
+        const result = await this.searchOneItem(adapter, queue, item, (attempt) => {
+          retryLogs.push({
+            timestamp: this.now(),
+            storeId,
+            step: 'item',
+            level: 'warn',
+            message: `"${item.name}": attempt ${attempt} failed — retrying once before marking could not check.`,
+          });
+        });
         if (isCancelled()) return;
 
         await this.updateRun(runId, (run) => {
@@ -764,7 +773,9 @@ export class ComparisonOrchestrator {
             }
           }
           s.completedItems += 1;
+          run.log.push(...retryLogs);
           return [
+            ...retryLogs,
             this.logEntry(run, {
               storeId,
               step: 'item',
@@ -846,11 +857,15 @@ export class ComparisonOrchestrator {
     adapter: StoreAdapter,
     queue: StoreActionQueue,
     item: RequestedItem,
+    onRetry?: (attempt: number, error: unknown) => void,
   ): Promise<ItemSearchResult> {
     try {
+      // Try up to 2 times total (initial attempt + 1 retry) before marking "could_not_check".
       const listings = await queue.enqueue(() =>
         withReadRetry(() => adapter.search(item), {
+          maxRetries: 1,
           delayMs: this.retryDelayMs,
+          onRetry,
         }),
       );
 

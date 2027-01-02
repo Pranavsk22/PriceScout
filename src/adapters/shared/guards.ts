@@ -120,8 +120,8 @@ export async function withReadRetry<T>(
       if (error instanceof StoreBlockedError || error instanceof ForbiddenActionError) {
         throw error;
       }
-      // Do not burn retries repeating a deterministic parse-diagnostic failure after full DOM polling.
-      if (error instanceof Error && error.message.startsWith('No valid ')) {
+      // Never waste retries on a confirmed unserviceable PIN response.
+      if (error instanceof Error && error.message.startsWith('NOT_SERVICEABLE:')) {
         throw error;
       }
       if (attempt < maxRetries) {

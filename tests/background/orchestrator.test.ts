@@ -532,4 +532,121 @@ describe('ComparisonOrchestrator (FR-30 to FR-33, AC-01, AC-02, AC-08, AC-12)', 
     expect(res.storeId).toBe('blinkit');
     expect(chosen).toEqual(['blinkit']);
   });
+
+  it('retries failed item searches twice (including "No valid ...") before marking could_not_check, and skips retry on NOT_SERVICEABLE', async () => {
+    let persistedRun: RunState | null = null;
+    const logs: RunLogEntry[] = [];
+    const settings = createDefaultSettings();
+    settings.simulationMode = false;
+    for (const id of ALL_STORE_IDS) {
+      settings.stores[id].enabled = id === 'instamart';
+      settings.stores[id].mode = 'live';
+    }
+
+    const attempts = new Map<string, number>();
+    const orchestrator = new ComparisonOrchestrator({
+      loadSettings: async () => settings,
+      loadActiveRun: async () => persistedRun,
+      persistActiveRun: async (run) => {
+        persistedRun = run;
+      },
+      persistLogs: async (entries) => {
+        logs.push(...entries);
+      },
+      notifyUpdate: () => undefined,
+      tabTracker: createTestTabTracker(),
+      minActionIntervalMs: 0,
+      retryDelayMs: 0,
+      createAdapter: (storeId) => ({
+        id: storeId,
+        getSession: async () => ({ status: 'ready', loggedIn: true }),
+        getDeliveryLocation: async () => ({
+          text: 'PIN 560038',
+          pinCode: '560038',
+          matchesTarget: true,
+        }),
+        getFeeRules: async () => ({
+          deliveryFeePaise: 0,
+          freeDeliveryThresholdPaise: null,
+          handlingFeePaise: 0,
+          platformFeePaise: 0,
+          smallCartFeePaise: 0,
+          smallCartThresholdPaise: null,
+          surgeFeePaise: 0,
+          cartDiscounts: [],
+          etaMinutes: 10,
+          etaLabel: '10 mins',
+          isAcceptingOrders: true,
+        }),
+        search: async (item) => {
+          const count = (attempts.get(item.id) ?? 0) + 1;
+          attempts.set(item.id, count);
+          if (item.name.toLowerCase().includes('salt')) {
+            if (count === 1) {
+              throw new Error(
+                'No valid instamart listings parsed on www.swiggy.com/instamart/search.',
+              );
+            }
+            return [
+              {
+                storeId,
+                productId: 'salt-1',
+                title: 'Tata Salt 1 kg',
+                packSize: 1,
+                unit: 'kg',
+                mrpPaise: 3000,
+                pricePaise: 2800,
+                availability: 'available',
+                offers: [],
+                productUrl: 'https://www.swiggy.com/instamart/item/salt-1',
+              },
+            ];
+          }
+          if (item.name.toLowerCase().includes('oil')) {
+            throw new Error('NOT_SERVICEABLE: Store does not deliver this item.');
+          }
+          throw new Error(
+            'No valid instamart listings parsed on www.swiggy.com/instamart/search.',
+          );
+        },
+        verifyCart: async () => {
+          throw new Error('Unused');
+        },
+        productUrl: (l) => l.productUrl,
+      }),
+    });
+
+    const items = parseGroceryList('Tata Salt 1 kg\nBrown Eggs 6 pcs\nSunlite Oil 1 L').items;
+    const finalRun = await orchestrator.startRun({
+      address: TEST_ADDRESS,
+      items,
+      simulationMode: false,
+      simulationScenario: 'default',
+    });
+
+    const byName = (needle: string) => {
+      const item = items.find((i) => i.name.toLowerCase().includes(needle))!;
+      return {
+        item,
+        result: finalRun.results.find((r) => r.itemId === item.id)!,
+      };
+    };
+
+    const salt = byName('salt');
+    expect(attempts.get(salt.item.id)).toBe(2);
+    expect(salt.result.availability).toBe('available');
+    expect(salt.result.listings).toHaveLength(1);
+
+    const eggs = byName('eggs');
+    expect(attempts.get(eggs.item.id)).toBe(2);
+    expect(eggs.result.availability).toBe('could_not_check');
+
+    const oil = byName('oil');
+    expect(attempts.get(oil.item.id)).toBe(1);
+    expect(oil.result.availability).toBe('not_serviceable');
+
+    expect(
+      logs.some((entry) => entry.message.includes('attempt 1 failed — retrying once')),
+    ).toBe(true);
+  });
 });
