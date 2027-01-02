@@ -31,9 +31,9 @@ export const ZEPTO_SELECTORS = {
   locationButton:
     'header button[aria-haspopup="dialog"], button[class*="location-eta__button"], [data-testid="user-address"], [data-testid*="address" i], [data-testid*="location" i], [aria-label*="address" i], [aria-label*="location" i], header button, header [role="button"], button',
   locationInput:
-    'input[placeholder*="Search a new address" i], input[placeholder*="address" i], input[placeholder*="location" i], input[placeholder*="area" i], input[placeholder*="pincode" i], input[placeholder*="pin" i], input[aria-label*="location" i]',
+    'input[placeholder*="Search a new address" i], input[placeholder*="address" i], input[placeholder*="location" i], input[placeholder*="area" i], input[placeholder*="street" i], input[placeholder*="locality" i], input[placeholder*="pincode" i], input[placeholder*="pin" i], input[aria-label*="location" i], [role="dialog"] input[type="search"], [role="dialog"] input[type="text"], [role="dialog"] input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"])',
   locationSuggestion:
-    '[role="dialog"] .cGWaaV, [role="dialog"] .cIArQh, [role="dialog"] div[data-size="small"], [role="dialog"] span.line-clamp-2, [data-testid*="address-search-item" i], [role="option"], li, button, [role="button"]',
+    '[role="dialog"] .cGWaaV, [role="dialog"] .cIArQh, [role="dialog"] div[data-size="small"], [role="dialog"] span.line-clamp-2, [role="dialog"] [tabindex="0"], [role="dialog"] div[class*="cursor-pointer"], [data-testid*="address-search-item" i], [role="option"], li, button, [role="button"]',
   locationConfirm: 'button[aria-label="Confirm Action"], button[aria-label*="confirm" i]',
   headerRoot: 'header',
   etaBanner: '[data-testid="delivery-eta"], [aria-label*="min" i], header, main',

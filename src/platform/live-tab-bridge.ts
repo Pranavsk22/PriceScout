@@ -42,7 +42,7 @@ async function ensureBackgroundVisibleTab(
       tabTracker.trackOwnedWindow?.(win.id);
     }
     movedTabIds.add(tabId);
-    await delay(650);
+    await delay(1_800);
     return true;
   } catch {
     return false;
@@ -237,12 +237,26 @@ export function createChromeLiveTabBridge(tabTracker: OwnedTabTracker): LiveTabB
             request.cmd === 'PS_STORE_GET_SESSION' &&
             /timed out/i.test(msg))
         ) {
-          await ensureBackgroundVisibleTab(tabId, movedTabIds, tabTracker);
-          return withTimeout(
-            sendStoreCommand<T>(tabId, request),
-            COMMAND_TIMEOUT_MS,
-            `Store command ${request.cmd}`,
-          );
+          const moved = await ensureBackgroundVisibleTab(tabId, movedTabIds, tabTracker);
+          try {
+            return await withTimeout(
+              sendStoreCommand<T>(tabId, request),
+              COMMAND_TIMEOUT_MS,
+              `Store command ${request.cmd}`,
+            );
+          } catch (retryErr) {
+            const retryMsg = retryErr instanceof Error ? retryErr.message : '';
+            // Windows unfocused popup windows can need one extra beat before hydration paints.
+            if (moved && /HIDDEN_TAB_STALL/i.test(retryMsg)) {
+              await delay(2_000);
+              return withTimeout(
+                sendStoreCommand<T>(tabId, request),
+                COMMAND_TIMEOUT_MS,
+                `Store command ${request.cmd}`,
+              );
+            }
+            throw retryErr;
+          }
         }
         // If a fast SPA redirect replaced the frame, re-inject once and retry cleanly.
         if (/receiving end does not exist|message port closed/i.test(msg)) {

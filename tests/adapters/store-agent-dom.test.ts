@@ -855,4 +855,158 @@ describe('store-agent live DOM extraction & auto-PIN tests (happy-dom)', () => {
     expect(doneClicked).toBe(true);
     expect(loc).toMatchObject({ matchesTarget: true, pinCode: '600020' });
   });
+
+  it('parses Instamart Veg Mayonnaise cards when innerText drops prices and a 16% OFF badge sits beside ₹42', () => {
+    document.body.innerHTML = `
+      <main>
+        <div class="im-card">
+          <img alt="Dr. Oetker FunFoods Veg Mayonnaise Original" src="https://cdn.example.com/mayo1.png" />
+          <div class="im-meta">
+            <div>4 MINS</div>
+            <div class="sc-gEvEer iPErou _1lbNR">Dr. Oetker FunFoods Veg Mayonnaise Original</div>
+            <div class="sc-gEvEer ePxHTM GOJ8s">AD</div>
+            <div>100 g</div>
+          </div>
+          <div class="im-price-row">
+            <div class="sc-gEvEer iQcBUp _2jn41">₹49</div>
+          </div>
+        </div>
+        <div class="im-card">
+          <img alt="Hellmanns Smoky Tandoori Mayonnaise" src="https://cdn.example.com/mayo2.png" />
+          <div class="im-meta">
+            <div>4 MINS</div>
+            <div class="sc-gEvEer iPErou _1lbNR">Hellmanns Smoky Tandoori Mayonnaise</div>
+            <div>85 g</div>
+          </div>
+          <div class="im-offer-and-price">
+            <span>16% OFF</span>
+            <span class="im-sell">₹42</span>
+          </div>
+          <del>₹50</del>
+        </div>
+      </main>
+    `;
+
+    // Simulate hidden-tab partial innerText returning only the title/pack (~42 chars) while textContent holds ₹.
+    for (const card of document.querySelectorAll('.im-card')) {
+      const titleText = card.querySelector('.iPErou')?.textContent ?? '';
+      Object.defineProperty(card, 'innerText', {
+        value: titleText,
+        configurable: true,
+      });
+    }
+
+    const raw = readGenericStoreCardsFromDom('instamart');
+    expect(raw).toHaveLength(2);
+    expect(raw[0]?.cardText).toContain('₹49');
+    expect(raw[1]?.cardText).toContain('₹42');
+
+    const parsed = parseInstamartCards(raw, 4);
+    expect(parsed).toHaveLength(2);
+    expect(parsed[0]).toMatchObject({
+      storeId: 'instamart',
+      title: 'Dr. Oetker FunFoods Veg Mayonnaise Original',
+      pricePaise: 4900,
+      packSize: 100,
+      unit: 'g',
+      availability: 'available',
+    });
+    expect(parsed[1]).toMatchObject({
+      storeId: 'instamart',
+      title: 'Hellmanns Smoky Tandoori Mayonnaise',
+      pricePaise: 4200,
+      mrpPaise: 5000,
+      packSize: 85,
+      unit: 'g',
+      availability: 'available',
+    });
+  });
+
+  it('falls back to price-anchored Instamart card discovery for split ₹ + digit spans when title class changes', () => {
+    document.body.innerHTML = `
+      <main>
+        <div class="free-delivery-banner">FREE DELIVERY on orders above ₹199</div>
+        <div class="new-im-card">
+          <img alt="Ferrero Rocher Gift Pack" src="https://cdn.example.com/fr.png" />
+          <div class="renamed-title">Ferrero Rocher Gift Pack (4 Pieces)</div>
+          <div>50 g</div>
+          <div class="split-price"><span>₹</span><span>179</span></div>
+        </div>
+      </main>
+    `;
+
+    const parsed = parseInstamartCards(readGenericStoreCardsFromDom('instamart'), 8);
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0]).toMatchObject({
+      storeId: 'instamart',
+      pricePaise: 17900,
+      packSize: 50,
+      unit: 'g',
+      availability: 'available',
+    });
+  });
+
+  it('auto-switches Zepto "Home" via locality-token match when suggestion omits PIN digits', async () => {
+    document.body.innerHTML = `
+      <header>
+        <button id="zep-home-plain">Home</button>
+      </header>
+      <div id="zep-dialog-root"></div>
+    `;
+
+    let confirmed = false;
+    document.getElementById('zep-home-plain')!.addEventListener('click', () => {
+      document.getElementById('zep-dialog-root')!.innerHTML = `
+        <div role="dialog" aria-label="Your Location">
+          <input type="text" placeholder="Search street or locality" id="zep-input" />
+          <div id="zep-suggestions"></div>
+        </div>
+      `;
+      const input = document.getElementById('zep-input') as HTMLInputElement;
+      input.addEventListener('input', () => {
+        if (input.value === '600020') {
+          document.getElementById('zep-suggestions')!.innerHTML = `
+            <div class="cursor-pointer" tabindex="0" id="zep-row">
+              Adyar, Chennai, Tamil Nadu, India
+            </div>
+          `;
+          document.getElementById('zep-row')!.addEventListener('click', () => {
+            document.getElementById('zep-dialog-root')!.innerHTML = `
+              <button aria-label="Confirm Action" id="zep-confirm">Confirm &amp; Continue</button>
+            `;
+            document.getElementById('zep-confirm')!.addEventListener('click', () => {
+              confirmed = true;
+              document.getElementById('zep-home-plain')!.textContent = 'Ward 176, Adyar';
+              document.getElementById('zep-dialog-root')!.innerHTML = '';
+            });
+          });
+        }
+      });
+    });
+
+    const loc = await handleGetLocation('zepto', '600020', 'Adyar, Chennai');
+    expect(confirmed).toBe(true);
+    expect(loc).toMatchObject({ matchesTarget: true, pinCode: '600020' });
+    expect(loc.text).toContain('Ward 176, Adyar');
+  });
+
+  it('reports PII-free step diagnostic (no_suggestion) when Zepto dialog never lists a matching row', async () => {
+    document.body.innerHTML = `
+      <header>
+        <button id="zep-home-fail">Home</button>
+      </header>
+      <div id="zep-dialog-root"></div>
+    `;
+    document.getElementById('zep-home-fail')!.addEventListener('click', () => {
+      document.getElementById('zep-dialog-root')!.innerHTML = `
+        <div role="dialog">
+          <input type="text" id="zep-empty-input" />
+        </div>
+      `;
+    });
+
+    const failed = await handleGetLocation('zepto', '600020', 'Adyar, Chennai');
+    expect(failed.matchesTarget).toBe(false);
+    expect(failed.mismatchReason).toContain('no_suggestion');
+  }, 10_000);
 });

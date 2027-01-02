@@ -181,6 +181,7 @@ function readZeptoLocationText(): string {
 
   const candidates = document.querySelectorAll(ZEPTO_SELECTORS.locationButton);
   let fallbackShortLabel = '';
+  let fallbackHeaderBtn = '';
 
   for (const el of candidates) {
     if (el.closest('nav')) continue;
@@ -219,10 +220,21 @@ function readZeptoLocationText(): string {
       if (!fallbackShortLabel) {
         fallbackShortLabel = selfText;
       }
+    } else if (
+      !fallbackHeaderBtn &&
+      el.closest('header') &&
+      selfText.length >= 3 &&
+      selfText.length <= 80 &&
+      !/\b(cart|login|sign\s*in|profile|account|menu|search|back|close|super\s*saver|cafe)\b/i.test(
+        selfText,
+      )
+    ) {
+      fallbackHeaderBtn = selfText;
     }
   }
 
   if (fallbackShortLabel) return fallbackShortLabel;
+  if (fallbackHeaderBtn) return fallbackHeaderBtn;
 
   const header = document.querySelector(ZEPTO_SELECTORS.headerRoot);
   if (header) {
@@ -351,6 +363,7 @@ function findLocationTrigger(storeId: StoreId): HTMLElement | null {
   let chosenTrigger: HTMLElement | null = null;
   let fallbackPinTrigger: HTMLElement | null = null;
   let fallbackDeliverTrigger: HTMLElement | null = null;
+  let fallbackSavedLabelTrigger: HTMLElement | null = null;
 
   for (const el of triggers) {
     if (el.closest('nav')) continue;
@@ -367,10 +380,20 @@ function findLocationTrigger(storeId: StoreId): HTMLElement | null {
       /\b(deliver(?:y|ing)?\s+to|delivery\s+in|pincode)\b/i.test(text)
     ) {
       fallbackDeliverTrigger = el as HTMLElement;
+    } else if (
+      storeId === 'zepto' &&
+      !fallbackSavedLabelTrigger &&
+      text.length <= 48 &&
+      /^(home|work|office|other)(?:\b|\s)/i.test(text) &&
+      !/\b(cart|login|sign\s*in|profile|account|menu|toys|fresh)\b/i.test(text)
+    ) {
+      fallbackSavedLabelTrigger = el as HTMLElement;
     }
   }
 
-  return chosenTrigger ?? fallbackPinTrigger ?? fallbackDeliverTrigger;
+  return (
+    chosenTrigger ?? fallbackPinTrigger ?? fallbackDeliverTrigger ?? fallbackSavedLabelTrigger
+  );
 }
 
 function submitFormOrEnter(input: HTMLInputElement): void {
@@ -433,26 +456,102 @@ async function applyFlipkartPinViaApi(targetPinCode: string): Promise<boolean> {
   }
 }
 
+const SUGGESTION_BROAD_TOKENS = new Set([
+  'india',
+  'tamil',
+  'nadu',
+  'karnataka',
+  'maharashtra',
+  'telangana',
+  'kerala',
+  'chennai',
+  'bengaluru',
+  'bangalore',
+  'mumbai',
+  'delhi',
+  'hyderabad',
+  'kolkata',
+  'pune',
+  'ahmedabad',
+  'jaipur',
+  'kochi',
+  'noida',
+  'gurgaon',
+  'gurugram',
+  'road',
+  'street',
+  'floor',
+  'block',
+  'phase',
+  'stage',
+  'nagar',
+  'colony',
+  'avenue',
+  'layout',
+  'sector',
+  'home',
+  'work',
+  'office',
+  'other',
+  'near',
+  'opp',
+  'building',
+  'park',
+]);
+
+function extractSpecificLocalityTokens(addressText: string | undefined): string[] {
+  if (!addressText) return [];
+  return [
+    ...new Set(
+      addressText
+        .toLowerCase()
+        .split(/[^a-z0-9]+/)
+        .filter(
+          (tok) => tok.length >= 4 && !/^\d+$/.test(tok) && !SUGGESTION_BROAD_TOKENS.has(tok),
+        ),
+    ),
+  ];
+}
+
 function findBestLocationSuggestion(
   storeId: StoreId,
   input: HTMLInputElement,
   suggestionSelector: string,
   targetPinCode: string,
+  targetAddressText?: string,
 ): HTMLElement | null {
   const options = [...document.querySelectorAll(suggestionSelector)];
-  const matching: Array<{ el: HTMLElement; text: string }> = [];
+  const pinMatching: Array<{ el: HTMLElement; text: string }> = [];
+  const localityMatching: Array<{ el: HTMLElement; text: string }> = [];
+  const localityTokens = extractSpecificLocalityTokens(targetAddressText);
 
   for (const opt of options) {
     if (opt === input || opt.contains(input)) continue;
-    if (opt.closest('nav, header') && opt.children.length > 4) continue;
+    if (opt.closest('nav, header, footer') && opt.children.length > 4) continue;
     const aria = cleanText(opt.getAttribute('aria-label'), 80);
-    if (/\b(close|back)\b/i.test(aria)) continue;
+    if (/\b(close|back|clear|cancel)\b/i.test(aria)) continue;
     const text = stripZeroWidth(extractSpacedText(opt, 220));
-    if (text.length >= 6 && text.length <= 220 && text.includes(targetPinCode)) {
-      matching.push({ el: opt as HTMLElement, text });
+    if (text.length < 6 || text.length > 220) continue;
+    if (
+      /\b(use current location|detect my location|enable location|add new address|search a new address|saved address)\b/i.test(
+        text,
+      )
+    ) {
+      continue;
+    }
+    if (text.includes(targetPinCode)) {
+      pinMatching.push({ el: opt as HTMLElement, text });
+    } else if (
+      localityTokens.length > 0 &&
+      // Never match bare single-word saved-address labels like "Home"
+      /[,\s]/.test(text) &&
+      localityTokens.some((tok) => text.toLowerCase().includes(tok))
+    ) {
+      localityMatching.push({ el: opt as HTMLElement, text });
     }
   }
 
+  const matching = pinMatching.length > 0 ? pinMatching : localityMatching;
   if (matching.length === 0) return null;
 
   // Prefer leaf/deepest matching row items so we never click a modal wrapper that contains multiple rows.
@@ -469,28 +568,36 @@ function findBestLocationSuggestion(
   return candidates[0]!.el;
 }
 
-/**
- * Automatically fills a guest location / PIN-code prompt across supported stores using the
- * user's provided PIN code (never touches login, OTP, saved account addresses, or checkout).
- */
-export async function tryAutoSelectLocation(
+type AutoLocationStepFailure = 'no_trigger' | 'no_input' | 'no_suggestion';
+
+const AUTO_LOCATION_FAILURE_COPY: Readonly<Record<AutoLocationStepFailure, string>> = {
+  no_trigger: 'could not find location button',
+  no_input: 'could not find PIN search box',
+  no_suggestion: 'no matching location suggestion appeared',
+};
+
+async function tryAutoSelectLocationDetailed(
   storeId: StoreId,
   targetPinCode: string,
-): Promise<boolean> {
-  if (!/^\d{6}$/.test(targetPinCode)) return false;
+  targetAddressText?: string,
+): Promise<{ ok: boolean; reason?: AutoLocationStepFailure }> {
+  if (!/^\d{6}$/.test(targetPinCode)) return { ok: false, reason: 'no_input' };
 
   const selectors = getStoreSelectors(storeId);
   const inputSelector = selectors.locationInput;
   const suggestionSelector = selectors.locationSuggestion;
 
   let input = document.querySelector(inputSelector) as HTMLInputElement | null;
+  let clickedTrigger = false;
 
   if (!input) {
     const trigger = findLocationTrigger(storeId);
-    if (trigger) {
-      assertNotCheckoutAction(trigger.textContent ?? 'location');
-      trigger.click();
+    if (!trigger) {
+      return { ok: false, reason: 'no_trigger' };
     }
+    assertNotCheckoutAction(trigger.textContent ?? 'location');
+    trigger.click();
+    clickedTrigger = true;
     input = await waitForValue(
       () => document.querySelector(inputSelector) as HTMLInputElement | null,
       storeId === 'amazon' ? 3_500 : 2_500,
@@ -498,7 +605,9 @@ export async function tryAutoSelectLocation(
     );
   }
 
-  if (!input) return false;
+  if (!input) {
+    return { ok: false, reason: clickedTrigger ? 'no_input' : 'no_trigger' };
+  }
 
   // Clear any pre-filled PIN (e.g. Flipkart input.gDxKQ1 holds "600063") before typing the new PIN.
   input.focus();
@@ -509,7 +618,14 @@ export async function tryAutoSelectLocation(
   await new Promise((resolve) => setTimeout(resolve, 100));
 
   const matchEl = await waitForValue(
-    () => findBestLocationSuggestion(storeId, input, suggestionSelector, targetPinCode),
+    () =>
+      findBestLocationSuggestion(
+        storeId,
+        input,
+        suggestionSelector,
+        targetPinCode,
+        targetAddressText,
+      ),
     storeId === 'amazon' || storeId === 'flipkart' ? 600 : 3_500,
     200,
   );
@@ -553,14 +669,14 @@ export async function tryAutoSelectLocation(
         submitFormOrEnter(input);
         await new Promise((resolve) => setTimeout(resolve, 800));
       }
-      return true;
+      return { ok: true };
     }
     if (storeId === 'flipkart') {
       submitFormOrEnter(input);
       await new Promise((resolve) => setTimeout(resolve, 800));
-      return true;
+      return { ok: true };
     }
-    return false;
+    return { ok: false, reason: 'no_suggestion' };
   }
   assertNotCheckoutAction(matchEl.textContent ?? '');
   matchEl.click();
@@ -603,7 +719,24 @@ export async function tryAutoSelectLocation(
     await new Promise((resolve) => setTimeout(resolve, 600));
   }
 
-  return true;
+  return { ok: true };
+}
+
+/**
+ * Automatically fills a guest location / PIN-code prompt across supported stores using the
+ * user's provided PIN code (never touches login, OTP, saved account addresses, or checkout).
+ */
+export async function tryAutoSelectLocation(
+  storeId: StoreId,
+  targetPinCode: string,
+  targetAddressText?: string,
+): Promise<boolean> {
+  const result = await tryAutoSelectLocationDetailed(
+    storeId,
+    targetPinCode,
+    targetAddressText,
+  );
+  return result.ok;
 }
 
 function detectBlinkitWebMcpAvailable(): boolean {
@@ -698,9 +831,15 @@ function isDiscountOrUnitPriceContext(el: Element, cardRoot: Element): boolean {
   for (let depth = 0; depth < 2 && cursor && cursor !== cardRoot; depth += 1) {
     const text = cleanText(cursor.textContent, 80);
     const rupeeCount = (text.match(/₹/g) ?? []).length;
+    // Strip percentage discounts (e.g. "16% OFF") so Instamart selling prices like "₹42" are kept.
+    const textWithoutPctOff = text.replace(/\b\d+(?:\.\d+)?\s*%\s*off\b/gi, ' ');
     // Only treat an ancestor as a discount-badge wrapper when it holds at most one ₹ amount;
     // otherwise it may be a shared price row containing ₹21 + ₹22 + ₹1 OFF together.
-    if (rupeeCount <= 1 && text.length <= 48 && NON_PRICE_CONTEXT_PATTERN.test(text)) {
+    if (
+      rupeeCount <= 1 &&
+      text.length <= 48 &&
+      NON_PRICE_CONTEXT_PATTERN.test(textWithoutPctOff)
+    ) {
       return true;
     }
     cursor = cursor.parentElement;
@@ -841,13 +980,25 @@ function inferCardTitle(card: Element, imgAlt: string | undefined): string | und
 
 function inferPackLine(card: Element): string | undefined {
   const lines = extractCardTextLines(card).filter((line) => line.length <= 40);
+  let fallbackCountLine: string | undefined;
 
   for (const line of lines) {
-    if (parsePackFromText(line)) {
+    const parsed = parsePackFromText(line);
+    if (!parsed) continue;
+    // Prefer weight/volume lines (e.g. "50 g") over title count hints like "(4 Pieces)".
+    if (
+      parsed.unit === 'g' ||
+      parsed.unit === 'kg' ||
+      parsed.unit === 'ml' ||
+      parsed.unit === 'l'
+    ) {
       return line;
     }
+    if (!fallbackCountLine) {
+      fallbackCountLine = line;
+    }
   }
-  return undefined;
+  return fallbackCountLine;
 }
 
 function isCardOutOfStock(card: Element): boolean {
@@ -1046,6 +1197,73 @@ function liftCardContainer(
   return el;
 }
 
+function hasVerifiedInstamartSoldOutBadge(container: Element): boolean {
+  const badges = container.querySelectorAll(INSTAMART_SELECTORS.soldOutBadge);
+  for (const badge of badges) {
+    if (/\b(sold\s*out|out\s*of\s*stock|notify)\b/i.test(cleanText(badge.textContent, 40))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function collectInstamartCardsByPriceFallback(): Element[] {
+  const root = document.querySelector(INSTAMART_SELECTORS.mainRoot) ?? document.body;
+  const priceAnchors: Element[] = [...root.querySelectorAll(INSTAMART_SELECTORS.sellingPrice)];
+  if (priceAnchors.length === 0) {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let node = walker.nextNode();
+    while (node && priceAnchors.length < 80) {
+      const val = (node.nodeValue ?? '').trim();
+      if (val.includes('₹')) {
+        const parent = node.parentElement;
+        if (parent && !parent.closest('header, nav, footer, aside, script, style')) {
+          const nearText = cleanText(parent.textContent, 24);
+          const wrapText = cleanText(parent.parentElement?.textContent, 32);
+          if (/₹\s*[\d,]+/.test(nearText) || /₹\s*[\d,]+/.test(wrapText)) {
+            priceAnchors.push(parent);
+          }
+        }
+      }
+      node = walker.nextNode();
+    }
+  }
+
+  const seen = new Set<Element>();
+  const out: Element[] = [];
+  for (const anchor of priceAnchors) {
+    if (anchor.closest('header, nav, footer, aside')) continue;
+    let current: Element | null = anchor.parentElement;
+    let best: Element | null = null;
+    for (let depth = 0; depth < 7 && current && current !== document.body; depth += 1) {
+      if (current.closest('header, nav, footer')) break;
+      const text = cleanText(current.textContent, 780);
+      if (text.length > 760) break;
+      if (
+        /\b(free\s+delivery|orders?\s+above|minimum\s+order|apply\s+coupon)\b/i.test(text) &&
+        text.length < 120
+      ) {
+        break;
+      }
+      const hasAlphaTitle = /[a-z]{3,}/i.test(text.replace(/₹\s*[\d,.]+/g, ' '));
+      const hasImg = current.querySelector('img') !== null;
+      if (hasAlphaTitle && hasImg && text.length >= 16) {
+        best = current;
+        break;
+      }
+      if (hasAlphaTitle && text.length >= 24 && !best) {
+        best = current;
+      }
+      current = current.parentElement;
+    }
+    if (best && !seen.has(best)) {
+      seen.add(best);
+      out.push(best);
+    }
+  }
+  return out;
+}
+
 function collectInstamartCards(): Element[] {
   const explicit = [...document.querySelectorAll(INSTAMART_SELECTORS.productCard)];
   if (explicit.length > 0) return explicit;
@@ -1055,21 +1273,27 @@ function collectInstamartCards(): Element[] {
     const out: Element[] = [];
     for (const titleEl of titles) {
       let current: Element | null = titleEl.parentElement;
-      let best: Element | null = null;
-      for (let depth = 0; depth < 6 && current && current !== document.body; depth += 1) {
+      let pricedWithImg: Element | null = null;
+      let pricedOnly: Element | null = null;
+      let soldOutOnly: Element | null = null;
+      for (let depth = 0; depth < 8 && current && current !== document.body; depth += 1) {
         if (current.closest('header, nav, footer')) break;
-        const text = cleanText(current.textContent, 560);
-        if (text.length > 540) break;
+        const text = cleanText(current.textContent, 780);
+        if (text.length > 760) break;
         if (current.querySelectorAll(INSTAMART_SELECTORS.productTitleExact).length > 1) break;
-        if (
-          /₹\s*[\d,]+/.test(text) ||
-          current.querySelector(INSTAMART_SELECTORS.soldOutBadge)
-        ) {
-          best = current;
-          if (current.querySelector('img')) break;
+        const hasPrice = /₹\s*[\d,]+/.test(text);
+        if (hasPrice) {
+          if (current.querySelector('img')) {
+            pricedWithImg = current;
+            break;
+          }
+          if (!pricedOnly) pricedOnly = current;
+        } else if (!soldOutOnly && hasVerifiedInstamartSoldOutBadge(current)) {
+          soldOutOnly = current;
         }
         current = current.parentElement;
       }
+      const best = pricedWithImg ?? pricedOnly ?? soldOutOnly;
       if (best && !seen.has(best)) {
         seen.add(best);
         out.push(best);
@@ -1077,6 +1301,8 @@ function collectInstamartCards(): Element[] {
     }
     if (out.length > 0) return out;
   }
+  const byPrice = collectInstamartCardsByPriceFallback();
+  if (byPrice.length > 0) return byPrice;
   return findSemanticProductCards(INSTAMART_SELECTORS.mainRoot);
 }
 
@@ -1134,7 +1360,13 @@ export function readGenericStoreCardsFromDom(storeId: StoreId) {
     const inferredPrices = extractCardPrices(node);
     const asin = node.getAttribute('data-asin') || undefined;
     const dataId = node.getAttribute('data-id') || undefined;
-    const cardText = readableElementText(node, 400, ' ');
+    const rawInner = readableElementText(node, 480, ' ');
+    const rawSpaced = extractSpacedText(node, 480);
+    // In background/hidden tabs Instamart's innerText can drop price siblings while textContent retains ₹.
+    const cardText =
+      storeId === 'instamart' && !/₹\s*[\d,]/.test(rawInner) && /₹\s*[\d,]/.test(rawSpaced)
+        ? rawSpaced
+        : rawInner;
 
     let title: string | undefined;
     let sellingPriceText = inferredPrices.sellingPriceText;
@@ -1154,9 +1386,20 @@ export function readGenericStoreCardsFromDom(storeId: StoreId) {
           node.querySelector(INSTAMART_SELECTORS.sellingPrice)?.textContent,
           24,
         );
-        if (sp && /\d/.test(sp)) sellingPriceText = sp.startsWith('₹') ? sp : `₹${sp}`;
+        const spMatch = sp.match(/₹?\s*[\d,]+(?:\.\d{1,2})?/);
+        if (spMatch?.[0] && /\d/.test(spMatch[0])) {
+          sellingPriceText = spMatch[0].trim().startsWith('₹')
+            ? spMatch[0].trim()
+            : `₹${spMatch[0].trim()}`;
+        }
       }
-      if (node.querySelector(INSTAMART_SELECTORS.soldOutBadge)) {
+      if (!packText) {
+        const fallbackPack = parsePackFromText(rawSpaced);
+        if (fallbackPack) {
+          packText = `${fallbackPack.packSize} ${fallbackPack.unit}`;
+        }
+      }
+      if (hasVerifiedInstamartSoldOutBadge(node)) {
         isOutOfStock = true;
       }
     } else if (storeId === 'bigbasket') {
@@ -1334,6 +1577,8 @@ export async function handleGetLocation(
   // Auto-populate the user's PIN code whenever location is unset, conflicts, or doesn't
   // match the requested target PIN across all stores (including Zepto "Home" -> 600020).
   let autoSwitchedLabelWithoutPin = false;
+  let autoFailReason: AutoLocationStepFailure | undefined;
+  const prevRawLocation = rawLocation;
   const shouldAutoSet =
     !rawLocation ||
     NO_LOCATION_SET_PATTERN.test(rawLocation) ||
@@ -1341,8 +1586,14 @@ export async function handleGetLocation(
     !initialComparison?.matches;
 
   if (shouldAutoSet) {
-    const autoSet = await tryAutoSelectLocation(storeId, targetPinCode);
-    if (autoSet) {
+    const autoResult = await tryAutoSelectLocationDetailed(
+      storeId,
+      targetPinCode,
+      targetAddressText,
+    );
+    autoFailReason = autoResult.reason;
+    if (autoResult.ok) {
+      const autoWaitStartedAt = Date.now();
       const updated = await waitForValue(
         () => {
           const val = readLocationTextForStore(storeId);
@@ -1360,7 +1611,10 @@ export async function handleGetLocation(
           }
           if (!val || NO_LOCATION_SET_PATTERN.test(val)) return null;
           if (storeId === 'zepto' && !extractPinCode(val)) {
-            return val;
+            // Wait briefly for the saved label (e.g. "Home") to swap to the confirmed neighborhood.
+            if (val !== prevRawLocation || Date.now() - autoWaitStartedAt >= 2_200) {
+              return val;
+            }
           }
           return null;
         },
@@ -1380,6 +1634,9 @@ export async function handleGetLocation(
         if (fallback && !NO_LOCATION_SET_PATTERN.test(fallback)) {
           rawLocation = fallback;
         }
+        if (storeId === 'zepto' && !extractPinCode(rawLocation ?? '')) {
+          autoSwitchedLabelWithoutPin = true;
+        }
       }
     }
 
@@ -1397,12 +1654,16 @@ export async function handleGetLocation(
     }
   }
 
+  const autoStepSuffix = autoFailReason
+    ? ` Auto-set stopped at: ${AUTO_LOCATION_FAILURE_COPY[autoFailReason]} (${autoFailReason}).`
+    : '';
+
   if (!rawLocation) {
     const host = window.location.hostname;
     return {
       text: `No location detected on ${host}`,
       matchesTarget: false,
-      mismatchReason: `Could not auto-set PIN ${targetPinCode} on ${storeName} (${host}). Open ${storeName}, confirm your ${targetPinCode} address once, then click Retry.`,
+      mismatchReason: `Could not auto-set PIN ${targetPinCode} on ${storeName} (${host}).${autoStepSuffix} Open ${storeName}, confirm your ${targetPinCode} address once, then click Retry.`,
     };
   }
 
@@ -1410,7 +1671,7 @@ export async function handleGetLocation(
     return {
       text: 'No delivery address selected yet',
       matchesTarget: false,
-      mismatchReason: `${storeName} asked for a delivery location and auto-filling PIN ${targetPinCode} did not finish. Click Open store, pick ${targetPinCode}, then click Retry.`,
+      mismatchReason: `${storeName} asked for a delivery location and auto-filling PIN ${targetPinCode} did not finish.${autoStepSuffix} Click Open store, pick ${targetPinCode}, then click Retry.`,
     };
   }
 
@@ -1444,7 +1705,7 @@ export async function handleGetLocation(
     text: rawLocation,
     pinCode: detectedPin,
     matchesTarget: comparison.matches,
-    mismatchReason: comparison.reason,
+    mismatchReason: comparison.reason ? `${comparison.reason}${autoStepSuffix}` : undefined,
   };
 }
 
@@ -1729,7 +1990,7 @@ export async function handleSearch(
       storeId === 'instamart' &&
       document.visibilityState === 'hidden' &&
       (document.body?.innerText ?? '').trim().length < 400 &&
-      Date.now() - genericStartedAt >= 1_200
+      Date.now() - genericStartedAt >= 2_000
     ) {
       return 'HIDDEN_TAB_STALL';
     }

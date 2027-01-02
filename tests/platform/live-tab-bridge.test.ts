@@ -90,4 +90,69 @@ describe('createChromeLiveTabBridge HIDDEN_TAB_STALL recovery', () => {
       { tabId: 30, focused: false, type: 'popup', width: 1024, height: 768 },
     ]);
   });
+
+  it('retries one extra time after a newly popped-out window reports HIDDEN_TAB_STALL', async () => {
+    vi.useFakeTimers();
+    try {
+      const createdWindows: Array<{ tabId?: number }> = [];
+      let sendAttempt = 0;
+
+      (globalThis as { chrome?: unknown }).chrome = {
+        permissions: { contains: vi.fn().mockResolvedValue(true) },
+        windows: {
+          create: vi.fn().mockImplementation(async (opts: { tabId?: number }) => {
+            createdWindows.push(opts);
+            return { id: 101 };
+          }),
+        },
+        tabs: {
+          get: vi.fn().mockResolvedValue({ id: 42, windowId: 1, active: false }),
+          sendMessage: vi.fn().mockImplementation(async () => {
+            sendAttempt += 1;
+            if (sendAttempt <= 2) {
+              return { ok: false, error: 'HIDDEN_TAB_STALL' };
+            }
+            return { ok: true, data: [{ productId: 'mayo-1', title: 'Veg Mayonnaise' }] };
+          }),
+        },
+      };
+
+      const tracker: OwnedTabTracker = {
+        async openStoreTab() {
+          return { tabId: 42, windowId: 1 };
+        },
+        async closeOwnedTab() {
+          return;
+        },
+        async closeAllOwned() {
+          return;
+        },
+        async openUserFacingTab() {
+          return;
+        },
+      };
+
+      const bridge = createChromeLiveTabBridge(tracker);
+      const promise = bridge.sendCommand<Array<{ productId: string }>>(42, {
+        cmd: 'PS_STORE_SEARCH',
+        storeId: 'instamart',
+        item: {
+          id: 'i2',
+          rawText: 'Veg Mayonnaise 100 g',
+          name: 'Veg Mayonnaise',
+          quantity: 1,
+          allowOtherBrands: true,
+          allowOtherPackSizes: true,
+        },
+        query: 'Veg Mayonnaise',
+      });
+      await vi.runAllTimersAsync();
+      const result = await promise;
+      expect(sendAttempt).toBe(3);
+      expect(createdWindows).toHaveLength(1);
+      expect(result).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

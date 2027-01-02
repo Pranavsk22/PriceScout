@@ -18,7 +18,7 @@ export const INSTAMART_SELECTORS = {
     'div.sc-gEvEer.iPErou._1lbNR, [data-testid="product-title"], [data-testid="item-name"], [class*="novMV" i]',
   productImage: 'img',
   sellingPrice:
-    'div.sc-gEvEer.iQcBUp._2jn41, [data-testid="item-offer-price"], [data-testid="product-card-price"], [data-testid*="offer-price" i]',
+    'div.sc-gEvEer.iQcBUp._2jn41, [class*="_2jn41"], [data-testid="item-offer-price"], [data-testid="product-card-price"], [data-testid*="offer-price" i]',
   mrpPrice:
     'del, s, [data-testid="item-mrp-price"], [data-testid="product-card-mrp"], [data-testid*="mrp" i]',
   packSize: '[data-testid="item-quantity"], [data-testid*="pack" i]',
